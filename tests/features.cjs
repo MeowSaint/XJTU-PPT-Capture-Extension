@@ -348,7 +348,10 @@ async function closeTools() { for (const page of context.pages()) if (page.url()
     await test('simultaneous tool tabs serialize update GET and claim one 3.10.0 automatic dialog', async () => {
       await resetUpdate('available', true); const before = updateRequests.length;
       const tabs = await Promise.all([openTool(), openTool()]); await until(() => pending.update.length === 1, 'held update request not observed');
-      await Promise.all(tabs.map(tab => tab.waitForFunction(() => ready && !busy()))); // Automatic offers require idle restored tabs.
+      // Automatic offers require idle restored tabs. The still-open course tab makes unlock()
+      // start an automatic batch discovery (batchDiscovery, polled at 1000 ms) in each new tool
+      // tab; releasing the held GET inside that window would drop the only automatic offer.
+      await Promise.all(tabs.map(tab => tab.waitForFunction(() => ready && !busy() && !document.querySelector('#batch-discover').textContent.includes('正在读取'))));
       holdUpdate = false; release('update'); await Promise.all(tabs.map(tab => tab.waitForFunction(() => document.querySelector('#check-updates').dataset.available === 'true')));
       await until(async () => (await Promise.all(tabs.map(tab => tab.locator('#update-dialog').evaluate(node => node.open)))).filter(Boolean).length === 1, 'expected exactly one automatic update dialog');
       assert.equal(updateRequests.length - before, 1, 'background serial queue shares one cached GET');
