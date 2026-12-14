@@ -184,7 +184,11 @@
     return true;
   });
   window.__pptContentCollector = async () => { last = ''; lastCourse = ''; report(); await probeCurrentPageApi(); return mediaReply(); };
-  setInterval(report, 2000);
+  // Hidden pages stop polling; a visible report refreshes media and course data when the user returns.
+  let timer = null;
+  const schedule = () => { if (timer !== null) clearInterval(timer); timer = document.hidden ? null : setInterval(report, 2000); };
+  document.addEventListener?.('visibilitychange', () => { if (!document.hidden) report(); schedule(); });
+  schedule();
   report();
   probeCurrentPageApi();
 })();
