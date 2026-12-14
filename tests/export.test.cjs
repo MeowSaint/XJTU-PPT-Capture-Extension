@@ -45,25 +45,24 @@ function content(pdf, page) {
 }
 
 test('default PDF keeps legacy bytes, exact unrounded geometry, and page.data JPEG bytes', async () => {
-  const {makePDF} = exportsWith();
-  const blob = makePDF([page()]);
-  assert.equal(blob.type, 'application/pdf');
-  const bytes = Buffer.from(await blob.arrayBuffer());
+  const api = exportsWith(), bytes0 = await collect(api, 'writePDF', [page()], {});
+  assert.equal(bytes0.length > 0, true);
+  const bytes = bytes0;
   assert.equal(createHash('sha256').update(bytes).digest('hex'), '0d0c1d6d0542ef9e59639c9cc4df58bfac1d52e2cafb4a76aeca0f6542bf4a20');
   const pdf = await PDFDocument.load(bytes);
   assert.equal(pdf.getPageCount(), 1);
   assert.deepEqual(pdf.getPage(0).getSize(), {width: 842, height: 842 * 3 / 7});
   assert.ok(bytes.includes(jpeg));
-  assert.deepEqual(Buffer.from(await makePDF([page()], {layout: 'single'}).arrayBuffer()), bytes);
-  const portrait = await PDFDocument.load(await makePDF([page(), page(0, 3, 7)]).arrayBuffer());
+  assert.deepEqual(await collect(api, 'writePDF', [page()], {layout: 'single'}), bytes);
+  const portrait = await PDFDocument.load(await collect(api, 'writePDF', [page(), page(0, 3, 7)], {}));
   assert.equal(portrait.getPageCount(), 2);
   assert.deepEqual(portrait.getPage(1).getSize(), {width: 842, height: 842 * 7 / 3});
 });
 
 test('handout PDF fits landscape/portrait slides, notes, and visible page numbers on A4', async () => {
-  const {makePDF} = exportsWith();
+  const api = exportsWith();
   const pages = [page(0, 1920, 1080), page(60, 900, 1600), page(90, 7, 3)];
-  const pdf = await PDFDocument.load(await makePDF(pages, {layout: 'handout'}).arrayBuffer());
+  const pdf = await PDFDocument.load(await collect(api, 'writePDF', pages, {layout: 'handout'}));
   assert.equal(pdf.getPageCount(), 2);
   let slide = 0;
   for (let i = 0; i < pdf.getPageCount(); i++) {
@@ -114,12 +113,12 @@ for (const layout of ['single', 'handout']) for (const timestamps of [false, tru
     originals.forEach((p, i) => { p.data = 'data:image/jpeg;base64,' + Buffer.concat([jpeg, Buffer.from([i])]).toString('base64'); });
     for (const count of [0, 1, 2, 3]) {
       const slides = originals.slice(0, count), chunks = [], reads = [];
-      const bytes = Buffer.from(await api.makePDF(slides, options).arrayBuffer());
+      const bytes = await collect(api, 'writePDF', slides, options);
       await api.writePDF(metadata(slides), {...options, readImage: async p => {
         reads.push(p.id); return Uint8Array.from(Buffer.from(slides[p.id].data.split(',')[1], 'base64'));
       }, write: async bytes => { chunks.push(Buffer.from(bytes)); }});
       assert.deepEqual(Buffer.concat(chunks), bytes); assert.deepEqual(reads, slides.map((_, i) => i));
-      if (!timestamps && !bookmarks) assert.deepEqual(bytes, Buffer.from(await api.makePDF(slides, {layout}).arrayBuffer()));
+      if (!timestamps && !bookmarks) assert.deepEqual(bytes, await collect(api, 'writePDF', slides, {layout}));
       const pdf = await PDFDocument.load(bytes), entries = outlines(pdf);
       assert.equal(entries.length, bookmarks ? count : 0);
       assert.equal(pdf.getPageCount(), Math.ceil(count / (layout === 'handout' ? 2 : 1)));
@@ -150,25 +149,25 @@ for (const layout of ['single', 'handout']) for (const timestamps of [false, tru
 }
 
 test('PDF annotations omit invalid time values and accept only boolean true options', async () => {
-  const {makePDF} = exportsWith(), slides = [-1, NaN, Infinity, -Infinity, undefined, null, '60', 0, 360000.9].map(time => ({...page(), sourceTime: time}));
+  const api = exportsWith(), slides = [-1, NaN, Infinity, -Infinity, undefined, null, '60', 0, 360000.9].map(time => ({...page(), sourceTime: time}));
   for (const layout of ['single', 'handout']) {
-    const pdf = await PDFDocument.load(await makePDF(slides, {layout, timestamps: true, bookmarks: true}).arrayBuffer());
+    const pdf = await PDFDocument.load(await collect(api, 'writePDF', slides, {layout, timestamps: true, bookmarks: true}));
     const titles = outlines(pdf).map(entry => entry.title);
     assert.deepEqual(titles, ['Page 1', 'Page 2', 'Page 3', 'Page 4', 'Page 5', 'Page 6', 'Page 7', 'Page 8 - 00:00:00', 'Page 9 - 100:00:00']);
     const text = pdf.getPages().map(p => content(pdf, p)).join('\n');
     assert.equal((text.match(/\d+:\d{2}:\d{2}/g) || []).length, 2);
-    const original = Buffer.from(await makePDF(slides, {layout}).arrayBuffer());
-    assert.deepEqual(Buffer.from(await makePDF(slides, {layout, timestamps: 'true', bookmarks: 1}).arrayBuffer()), original);
+    const original = await collect(api, 'writePDF', slides, {layout});
+    assert.deepEqual(await collect(api, 'writePDF', slides, {layout, timestamps: 'true', bookmarks: 1}), original);
   }
 });
 
 test('empty exports contain zero PDF pages and a valid empty ZIP directory', async () => {
-  const {makePDF, makeZIP} = exportsWith();
+  const api = exportsWith();
   for (const options of [{}, {layout: 'handout'}]) {
-    const pdf = await PDFDocument.load(await makePDF([], options).arrayBuffer());
+    const pdf = await PDFDocument.load(await collect(api, 'writePDF', [], options));
     assert.equal(pdf.getPageCount(), 0);
   }
-  const bytes = Buffer.from(await makeZIP([]).arrayBuffer());
+  const bytes = await collect(api, 'writeZIP', [], {});
   assert.equal(bytes.length, 22);
   assert.equal(bytes.readUInt32LE(0), 0x06054b50);
   assert.equal(bytes.readUInt16LE(10), 0);
@@ -232,11 +231,11 @@ function readZIP(bytes) {
 }
 
 test('ZIP stores ordered verbatim JPEGs with CRC32 and unique clamped timestamp names', async () => {
-  const {makeZIP} = exportsWith();
+  const api = exportsWith();
   const pages = [page(3661.9), page(0), page(-20), page(NaN), page(Infinity), page(360000), page()];
   delete pages[6].sourceTime;
   pages[1].data = 'data:image/jpeg;base64,' + Buffer.concat([jpeg, Buffer.from('second')]).toString('base64');
-  const blob = makeZIP(pages);
+  const blob = new Blob([await collect(api, 'writeZIP', pages, {})], {type: 'application/zip'});
   assert.equal(blob.type, 'application/zip');
   const entries = readZIP(Buffer.from(await blob.arrayBuffer()));
   assert.deepEqual(entries.map(x => x.name), [
@@ -247,20 +246,31 @@ test('ZIP stores ordered verbatim JPEGs with CRC32 and unique clamped timestamp 
   assert.equal(crc32(Buffer.from('123456789')), 0xcbf43926);
 });
 
-test('ZIP rejects ZIP32 count and byte overflows before allocating or truncating', () => {
-  const {makeZIP} = exportsWith();
-  assert.throws(() => makeZIP({length: 65536}), /ZIP32.*(limit|overflow)/i);
-  const large = exportsWith({atob: () => ({length: 0xffffffff})});
-  assert.throws(() => large.makeZIP([page()]), /ZIP32.*(limit|overflow)/i);
+test('ZIP rejects ZIP32 count and byte overflows before allocating or truncating', async () => {
+  const api = exportsWith();
+  await assert.rejects(collect(api, 'writeZIP', {length: 65536}, {}), /ZIP32.*(limit|overflow)/i);
+  // One image whose size alone exceeds the ZIP32 limit; nothing is written before the check.
+  const writes = [];
+  await assert.rejects(api.writeZIP([page()], {
+    readImage: async () => ({length: 0xffffffff, [Symbol.iterator]: function* () { yield 0; }}),
+    write: async bytes => { writes.push(bytes); }
+  }), /ZIP32.*(limit|overflow)/i);
+  assert.equal(writes.length, 0);
 });
 
 const formats = [
-  {name: 'single PDF', make: 'makePDF', write: 'writePDF', options: {}, hash: '2ff871ef819f0177e796cb8796b97f9dfd23dfb6737f5e8c73cb1a12effb7095'},
-  {name: 'handout PDF', make: 'makeHandoutPDF', write: 'writePDF', options: {layout: 'handout'}, hash: '5e13dffc79ce0921cd166927fdceff21a7433606b9c140cdee9335ea4214999d'},
-  {name: 'ZIP', make: 'makeZIP', write: 'writeZIP', options: {}, hash: '50853a6f79a7cfd498034215bb3bc94ba6b9165acd48dcbc8833667b5987a46d'},
-  {name: 'annotated single PDF', make: 'makePDF', write: 'writePDF', options: {timestamps: true, bookmarks: true}},
-  {name: 'annotated handout PDF', make: 'makePDF', write: 'writePDF', options: {layout: 'handout', timestamps: true, bookmarks: true}}
+  {name: 'single PDF', write: 'writePDF', options: {}, hash: '2ff871ef819f0177e796cb8796b97f9dfd23dfb6737f5e8c73cb1a12effb7095'},
+  {name: 'handout PDF', write: 'writePDF', options: {layout: 'handout'}, hash: '5e13dffc79ce0921cd166927fdceff21a7433606b9c140cdee9335ea4214999d'},
+  {name: 'ZIP', write: 'writeZIP', options: {}, hash: '50853a6f79a7cfd498034215bb3bc94ba6b9165acd48dcbc8833667b5987a46d'},
+  {name: 'annotated single PDF', write: 'writePDF', options: {timestamps: true, bookmarks: true}},
+  {name: 'annotated handout PDF', write: 'writePDF', options: {layout: 'handout', timestamps: true, bookmarks: true}}
 ];
+// Runs a streaming export in memory: pages carry data URLs, images are decoded through readImage.
+async function collect(api, write, pages, options) {
+  const chunks = [];
+  await api[write](pages, {...options, readImage: async p => Uint8Array.from(Buffer.from(p.data.split(',')[1], 'base64')), write: async bytes => { chunks.push(Buffer.from(bytes)); }});
+  return Buffer.concat(chunks);
+}
 function metadata(pages) {
   return pages.map(({data, ...p}, id) => Object.defineProperty({...p, id}, 'data', {
     get() { assert.fail('streaming exports must read JPEGs through readImage'); }
@@ -273,7 +283,7 @@ for (const format of formats) {
     const api = exportsWith();
     const images = [Buffer.from([0xff, 0xd8, 0, 0x80, 0xff, 0xd9]), Buffer.from('second image'), Buffer.from([0, 1, 255])];
     const pages = images.map((bytes, i) => ({data: 'data:image/jpeg;base64,' + bytes.toString('base64'), w: [7, 3, 1920][i], h: [3, 7, 1080][i], sourceTime: [3661.9, -20, Number.MAX_VALUE][i]}));
-    const bytes = Buffer.from(await api[format.make](pages).arrayBuffer());
+    const bytes = await collect(api, format.write, pages, format.options);
     assert.equal(createHash('sha256').update(bytes).digest('hex'), format.hash);
   });
 
@@ -299,7 +309,7 @@ for (const format of formats) {
       });
       assert.equal(result, undefined);
       assert.deepEqual(reads, pages);
-      assert.deepEqual(Buffer.concat(chunks), Buffer.from(await api[format.make](originals, format.options).arrayBuffer()), `${count} pages`);
+      assert.deepEqual(Buffer.concat(chunks), await collect(api, format.write, originals, format.options), `${count} pages`);
     }
   });
 
@@ -568,7 +578,7 @@ for (const layout of ['single', 'handout']) {
         assert.deepEqual(sheet.getSize(), layout === 'handout' ? {width: 595, height: 842}
           : {width: 842, height: 842 * originals[i][j].h / originals[i][j].w});
       }
-      assert.deepEqual(entry.data, Buffer.from(await api.makePDF(originals[i], {layout}).arrayBuffer()));
+      assert.deepEqual(entry.data, await collect(api, 'writePDF', originals[i], {layout}));
     }
   });
 }
@@ -582,7 +592,7 @@ test('course ZIP forwards every annotation combination to every PDF member', asy
     });
     const members = readCourseZIP(Buffer.concat(chunks)); assert.equal(members.length, 2);
     for (const [i, member] of members.entries()) {
-      assert.deepEqual(member.data, Buffer.from(await api.makePDF(originals[i], options).arrayBuffer()));
+      assert.deepEqual(member.data, await collect(api, 'writePDF', originals[i], options));
       const pdf = await PDFDocument.load(member.data);
       assert.equal(outlines(pdf).length, bookmarks ? originals[i].length : 0);
       assert.equal(content(pdf, pdf.getPage(0)).includes(i ? '00:00:00' : '01:01:01'), timestamps);

@@ -1,14 +1,38 @@
 /* Generate single-page PDFs, A4 handout PDFs, and JPEG slide ZIP archives. */
-function makePDF(pages, options = {}) {
-  return collectExport(pdfParts(pages, options), 'application/pdf');
+// Shared by both ZIP writers.
+const CRC32 = Uint32Array.from({length: 256}, (_, value) => {
+  for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
+  return value >>> 0;
+});
+const crc32Update = (crc, bytes) => { for (const byte of bytes) crc = (crc >>> 8) ^ CRC32[(crc ^ byte) & 0xff]; return crc; };
+const crc32 = bytes => (crc32Update(0xffffffff, bytes) ^ 0xffffffff) >>> 0;
+function zipLocalHeader(name, {flags = 0, crc = 0, size = 0} = {}) {
+  const local = new Uint8Array(30 + name.length), view = new DataView(local.buffer);
+  view.setUint32(0, 0x04034b50, true);
+  view.setUint16(4, 20, true);
+  view.setUint16(6, flags, true);
+  view.setUint16(12, 33, true); // Deterministic DOS date: 1980-01-01.
+  view.setUint32(14, crc, true);
+  view.setUint32(18, size, true);
+  view.setUint32(22, size, true);
+  view.setUint16(26, name.length, true);
+  local.set(name, 30);
+  return local;
 }
-
-function makeHandoutPDF(pages) {
-  return makePDF(pages, {layout: 'handout'});
-}
-
-function makeZIP(pages) {
-  return collectExport(zipParts(pages), 'application/zip');
+function zipCentralHeader(name, {flags = 0, crc, size, offset}) {
+  const central = new Uint8Array(46 + name.length), view = new DataView(central.buffer);
+  view.setUint32(0, 0x02014b50, true);
+  view.setUint16(4, 20, true);
+  view.setUint16(6, 20, true);
+  view.setUint16(8, flags, true);
+  view.setUint16(14, 33, true);
+  view.setUint32(16, crc, true);
+  view.setUint32(20, size, true);
+  view.setUint32(24, size, true);
+  view.setUint16(28, name.length, true);
+  view.setUint32(42, offset, true);
+  central.set(name, 46);
+  return central;
 }
 
 async function writePDF(pages, {layout = 'single', timestamps = false, bookmarks = false, readImage, write}) {
@@ -56,10 +80,7 @@ async function writeCourseZIP(lessons, {layout = 'single', timestamps = false, b
     localLength += 30 + size + 16;
     if (localLength + directoryLength + 22 > max) zip32Overflow();
   }
-  const directory = [], crcTable = Uint32Array.from({length: 256}, (_, value) => {
-    for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
-    return value >>> 0;
-  });
+  const directory = [];
   let length = 0, reserved = localLength + directoryLength + 22;
   async function put(bytes) {
     if (length + bytes.length + reserved > max) zip32Overflow();
@@ -68,19 +89,13 @@ async function writeCourseZIP(lessons, {layout = 'single', timestamps = false, b
   }
   for (const entry of entries) {
     const name = enc.encode(entry.name), offset = length;
-    const local = new Uint8Array(30 + name.length), localView = new DataView(local.buffer);
-    localView.setUint32(0, 0x04034b50, true);
-    localView.setUint16(4, 20, true);
-    localView.setUint16(6, 0x0808, true); // Data descriptor and UTF-8 filename.
-    localView.setUint16(12, 33, true);
-    localView.setUint16(26, name.length, true);
-    local.set(name, 30);
+    const local = zipLocalHeader(name, {flags: 0x0808});
     reserved -= local.length;
     await put(local);
     let size = 0, crc = 0xffffffff;
     await writeExport(pdfParts(entry.pages, {layout, timestamps, bookmarks}), readImage, async bytes => {
       if (size + bytes.length > max || length + bytes.length + reserved > max) zip32Overflow();
-      for (const byte of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff];
+      crc = crc32Update(crc, bytes);
       size += bytes.length;
       await put(bytes);
     });
@@ -92,18 +107,7 @@ async function writeCourseZIP(lessons, {layout = 'single', timestamps = false, b
     descriptorView.setUint32(12, size, true);
     reserved -= descriptor.length;
     await put(descriptor);
-    const central = new Uint8Array(46 + name.length), centralView = new DataView(central.buffer);
-    centralView.setUint32(0, 0x02014b50, true);
-    centralView.setUint16(4, 20, true);
-    centralView.setUint16(6, 20, true);
-    centralView.setUint16(8, 0x0808, true);
-    centralView.setUint16(14, 33, true);
-    centralView.setUint32(16, crc, true);
-    centralView.setUint32(20, size, true);
-    centralView.setUint32(24, size, true);
-    centralView.setUint16(28, name.length, true);
-    centralView.setUint32(42, offset, true);
-    central.set(name, 46);
+    const central = zipCentralHeader(name, {flags: 0x0808, crc, size, offset});
     directory.push(central);
   }
   const start = length;
@@ -121,23 +125,7 @@ async function writeCourseZIP(lessons, {layout = 'single', timestamps = false, b
   await put(end);
 }
 
-// Parts are byte chunks or requests for one image; neither generator caches JPEGs.
-function collectExport(parts, type) {
-  const chunks = [];
-  for (let step = parts.next(); !step.done;) {
-    if (step.value instanceof Uint8Array) {
-      chunks.push(step.value);
-      step = parts.next();
-    } else {
-      const {page, maxLength = Infinity} = step.value;
-      const raw = atob(page.data.split(',')[1]);
-      if (raw.length > maxLength) zip32Overflow();
-      step = parts.next(Uint8Array.from(raw, c => c.charCodeAt(0)));
-    }
-  }
-  return new Blob(chunks, {type});
-}
-
+// Parts are byte chunks or requests for one image; the generator never caches JPEGs.
 async function writeExport(parts, readImage, write) {
   try {
     for (let step = parts.next(); !step.done;) {
@@ -277,10 +265,6 @@ function* zipParts(pages) {
   const max = 0xffffffff;
   if (pages.length > 0xffff) zip32Overflow();
   const enc = new TextEncoder(), directory = [];
-  const crcTable = Uint32Array.from({length: 256}, (_, value) => {
-    for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
-    return value >>> 0;
-  });
   let length = 0, directoryLength = 0;
   for (const [i, page] of pages.entries()) {
     const time = Number.isFinite(page.sourceTime) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(page.sourceTime))) : 0;
@@ -290,29 +274,9 @@ function* zipParts(pages) {
     let bytes = yield {page, maxLength: max - length - (30 + name.length) - directoryLength - 22};
     const localLength = 30 + name.length + bytes.length;
     if (bytes.length > max || length + localLength + directoryLength + 22 > max) zip32Overflow();
-    let crc = 0xffffffff;
-    for (const byte of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff];
-    crc = (crc ^ 0xffffffff) >>> 0;
-    const local = new Uint8Array(30 + name.length), localView = new DataView(local.buffer);
-    localView.setUint32(0, 0x04034b50, true);
-    localView.setUint16(4, 20, true);
-    localView.setUint16(12, 33, true); // Deterministic DOS date: 1980-01-01.
-    localView.setUint32(14, crc, true);
-    localView.setUint32(18, bytes.length, true);
-    localView.setUint32(22, bytes.length, true);
-    localView.setUint16(26, name.length, true);
-    local.set(name, 30);
-    const central = new Uint8Array(46 + name.length), centralView = new DataView(central.buffer);
-    centralView.setUint32(0, 0x02014b50, true);
-    centralView.setUint16(4, 20, true);
-    centralView.setUint16(6, 20, true);
-    centralView.setUint16(14, 33, true);
-    centralView.setUint32(16, crc, true);
-    centralView.setUint32(20, bytes.length, true);
-    centralView.setUint32(24, bytes.length, true);
-    centralView.setUint16(28, name.length, true);
-    centralView.setUint32(42, length, true);
-    central.set(name, 46);
+    const crc = crc32(bytes);
+    const local = zipLocalHeader(name, {crc, size: bytes.length});
+    const central = zipCentralHeader(name, {crc, size: bytes.length, offset: length});
     yield local; yield bytes; bytes = null;
     directory.push(central);
     length += localLength;
