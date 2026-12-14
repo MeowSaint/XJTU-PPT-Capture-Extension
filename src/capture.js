@@ -41,7 +41,7 @@ const dbReady = PPTPageStore.open({blocked: () => status('请先关掉其他已�
   exportView = view === 'learning' ? 'learning' : 'raw'; $('export-view').value = exportView;
   await PPTPageStore.prune(db);
   const saved = await PPTLibrary.restore(db);
-  allPages = saved.pages; lessons = saved.lessons; savedBatches = saved.batches;
+  allPages = saved.pages; lessonPageCounts = pageCounts(allPages); lessons = saved.lessons; savedBatches = saved.batches;
   activeLesson = lessons.find(lesson => lesson.id === saved.activeId) || null;
   if (activeLesson) applyLesson();
   else { namingManual = !!saved.naming?.manual; setNaming(saved.naming?.course || sourceCourse, saved.naming?.page || sourceCoursePage); }
@@ -63,7 +63,16 @@ $('video-only').onchange = () => {
 function namingInfo() { return PPTCourse.normalize({name: $('course-name').value, date: $('course-date').value, start: $('course-start').value}); }
 function scanSettings() { return {step: Number($('mode').value), threshold: Math.max(0.2, Math.min(10, Number($('diff').value) || 1.2)), dedupe: $('dedupe').checked, stable: Number($('stable').value) || 1.5}; }
 function syncAllPages() {
-  if (activeLesson) allPages = [...allPages.filter(page => page.lessonId !== activeLesson.id), ...pages];
+  if (!activeLesson) return;
+  allPages = [...allPages.filter(page => page.lessonId !== activeLesson.id), ...pages];
+  lessonPageCounts = pageCounts(allPages);
+}
+// Pages per lesson id, rebuilt only when allPages changes as a whole.
+let lessonPageCounts = new Map();
+function pageCounts(list) {
+  const counts = new Map();
+  for (const page of list) counts.set(page.lessonId, (counts.get(page.lessonId) || 0) + 1);
+  return counts;
 }
 function lessonLabel(lesson) { return [lesson.course?.name || lesson.source?.sourceName || '未命名课次', lesson.course?.date, lesson.course?.start?.slice(0, 5)].filter(Boolean).join(' · '); }
 function normalizedIgnore(rect) {
@@ -153,7 +162,7 @@ function renderLibrary() {
   if (!lessons.length) { const option = document.createElement('option'); option.value = ''; option.textContent = '尚未保存课次'; select.append(option); }
   for (const lesson of [...lessons].sort((a, b) => (a.course?.date || '').localeCompare(b.course?.date || '') || (a.course?.start || '').localeCompare(b.course?.start || '') || a.created - b.created)) {
     const option = document.createElement('option'); option.value = lesson.id;
-    option.textContent = `${lessonLabel(lesson)} · ${allPages.filter(page => page.lessonId === lesson.id).length} 页`; select.append(option);
+    option.textContent = `${lessonLabel(lesson)} · ${lessonPageCounts.get(lesson.id) || 0} 页`; select.append(option);
   }
   select.value = activeLesson?.id || '';
   const scan = activeLesson?.task;
@@ -264,7 +273,7 @@ $('library-delete').onclick = async () => {
       if (previewURL) URL.revokeObjectURL(previewURL); previewURL = null; $('lightbox-img').removeAttribute('src'); releaseDedupeContext();
       try { await releaseSource(); } catch (error) { cleanupError = error; }
     }
-    lessons = saved.lessons; allPages = saved.pages; savedBatches = saved.batches;
+    lessons = saved.lessons; allPages = saved.pages; lessonPageCounts = pageCounts(allPages); savedBatches = saved.batches;
     activeLesson = lessons.find(lesson => lesson.id === (activeRemoved ? saved.activeId : activeLesson?.id)) || null;
     const batch = savedBatches.find(item => item.page === batchPage);
     batchJobs = batch ? structuredClone(batch.jobs) : []; if (!batch) batchPage = '';
