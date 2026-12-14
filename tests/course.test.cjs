@@ -20,6 +20,8 @@ test('wall-clock / China timezone timestamps preserve class date, not export dat
   assert.deepEqual(course.startParts('2026-09-07T07:30:00Z'), {date: expected.date, start: expected.start});
   assert.deepEqual(course.startParts(Date.parse('2026-09-07T07:30:00Z') / 1000), {date: expected.date, start: expected.start});
   assert.deepEqual(course.startParts('2026-09-07 15:30:00'), {date: expected.date, start: expected.start});
+  assert.deepEqual(course.startParts('2026-09-07T15:30:00'), {date: expected.date, start: expected.start});
+  assert.equal(course.normalize({date: '2026-09-0715'}).date, undefined);
 });
 test('visible labels and course headings supply metadata, platform titles do not', () => {
   assert.deepEqual(course.fromText('课程名称：传感网络与大数据技术\n上课时间：2026-09-07 15:30:00 ~ 17:10:00', '资源管理平台'), expected);

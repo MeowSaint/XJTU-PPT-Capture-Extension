@@ -5,7 +5,7 @@
   const cleanName = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().replace(/[（(]\d{6,}[A-Za-z\d_-]*[）)]$/, '').trim().slice(0, 120) : '';
   function datePart(value) {
     if (typeof value !== 'string') return '';
-    const match = value.match(/\b(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|\b)/);
+    const match = value.match(/\b(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日|(?!\d))/);
     if (!match) return '';
     const [, y, m, d] = match, date = new Date(Date.UTC(+y, +m - 1, +d));
     return date.getUTCFullYear() === +y && date.getUTCMonth() === +m - 1 && date.getUTCDate() === +d ? `${y}-${pad(m)}-${pad(d)}` : '';
