@@ -439,7 +439,15 @@ async function main() {
     assert.equal(await page.locator('#pdf').isEnabled(), true);
     // Opening only the course list page supplies 2- PPT videos and preserves a manual crop path for 0-only lessons.
     await course.goto('https://rms-v5.xjtu.edu.cn/my-capture-courses/16220/preview-detail');
-    await page.locator('#discover').click();
+    await page.waitForFunction(() => !busy());
+    await page.evaluate(() => document.querySelector('#discover').onclick());
+    const beforeBatch = await page.evaluate(() => ({discovering: !!batchDiscovery, jobs: batchJobs.length, panelOpen: document.querySelector('#batch-panel').open}));
+    assert.equal(beforeBatch.discovering, false, 'course discovery does not start batch discovery');
+    assert.equal(beforeBatch.jobs, 0, 'course discovery leaves the batch list empty');
+    assert.equal(beforeBatch.panelOpen, false, 'course discovery does not open the batch panel');
+    assert.equal(await page.locator('#batch-jobs .batch-job').count(), 0);
+    if (!await page.locator('#batch-panel').evaluate(panel => panel.open)) await page.locator('#batch-panel > summary').click();
+    await page.locator('#batch-discover').click();
     await page.waitForFunction(() => !batchDiscovery && batchJobs.length === 4 && document.querySelector('#batch-status').textContent.includes('目录已列举完整')).catch(async error => {
       console.error('Batch fixture diagnostics:', await page.evaluate(() => ({coursePage, sourceCourse, batchPage, jobs: batchJobs.map(job => ({id: job.id, state: job.state, reason: job.reason})), status: document.querySelector('#batch-status').textContent, sourceStatus: document.querySelector('#source-status').textContent})));
       throw error;

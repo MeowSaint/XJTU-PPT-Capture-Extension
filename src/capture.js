@@ -2028,14 +2028,14 @@ async function applyDiscovery(session, result) {
   $('batch-status').textContent = discoverySummary(jobs, discovery) + (reason ? ' · ' + reason : '');
   return true;
 }
-async function discoverBatch(tabId = Number($('course').value), automatic = false, retryOnly = false) {
+async function discoverBatch(tabId = Number($('course').value), retryOnly = false) {
   if (busy() || !tabId) return;
   if (!PPTCore.isCoursePage(coursePage)) { $('batch-status').textContent = '当前网站支持单视频提取；整课目录暂仅支持思源学堂。'; return; }
   const serial = ++batchDiscoverySerial, selected = $('course').value, lessonId = activeLesson?.id;
   const session = {tabId, page: coursePage, retryOnly, previousDiscovery: structuredClone(savedBatches.find(item => item.page === coursePage)?.discovery), controller: new AbortController(), requestId: '', stopRequested: false};
   session.current = () => batchDiscovery === session && serial === batchDiscoverySerial && $('course').value === selected && activeLesson?.id === lessonId && coursePage === session.page;
   batchDiscovery = session; controls();
-  $('batch-panel').open = true; $('batch-status').textContent = automatic ? '检测到课程列表页，正在读取全部课次…' : '正在读取课程列表和录像信息…';
+  $('batch-panel').open = true; $('batch-status').textContent = '正在读取课程列表和录像信息…';
   try {
     await dbReady; if (!session.current()) return;
     const previous = structuredClone(savedBatches.find(item => item.page === session.page)?.jobs || (batchPage === session.page ? batchJobs : []));
@@ -2148,7 +2148,7 @@ async function runBatch(permission) {
   }
 }
 $('batch-discover').onclick = () => discoverBatch();
-$('batch-retry').onclick = () => discoverBatch(Number($('course').value), false, true);
+$('batch-retry').onclick = () => discoverBatch(Number($('course').value), true);
 $('batch-select').onclick = () => {
   const selectable = batchJobs.filter(job => PPTBatch.automatic(job) && job.state !== 'done'), choose = selectable.some(job => !job.selected);
   selectable.forEach(job => { job.selected = choose; }); persistBatch().catch(e => status('批量选择保存失败：' + e.message)); renderBatchJobs();
@@ -2324,7 +2324,6 @@ async function discover() {
     if (courseReply?.page === coursePage) acceptCourse(courseReply.course, coursePage);
     if (discovered?.page === coursePage) acceptCourse(discovered.course, coursePage);
     updateSources(true);
-    if (PPTCore.isCoursePage(coursePage) && PPTBatch.courseId(coursePage) && batchPage !== coursePage) await discoverBatch(id, true);
     $('source-status').textContent = injectionError && !sources.length ? '无法读取来源页，请点“授权来源页”或回视频页重新点扩展图标。' : sourceSummary();
   } catch (e) { $('source-status').textContent = '发现视频失败：' + e.message + '。可刷新来源页，或改用手动地址 / 本地视频。'; }
 }

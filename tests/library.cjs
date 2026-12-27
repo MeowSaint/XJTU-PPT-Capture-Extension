@@ -1361,7 +1361,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
         snapshot.discovery = {...snapshot.discovery, complete: false, total: 40, eligible: 35, failures: [{code: 'PAGINATION_LIMIT', message: 'partial listing'}]};
         await PPTLibrary.batch(db, base, batchJobs, snapshot.discovery);
         chrome.tabs = {sendMessage: async () => ({ok: true, page: base, jobs: structuredClone(batchJobs), total: 26, eligible: 26, complete: true})};
-        await discoverBatch(1, false, true);
+        await discoverBatch(1, true);
       }, base);
       const retriedPartial = (await stored()).batches.find(item => item.page === base).discovery;
       assert.equal(retriedPartial.complete, false); assert.equal(retriedPartial.total, 40); assert.equal(retriedPartial.eligible, 35);
