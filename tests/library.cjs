@@ -101,6 +101,12 @@ async function seed({version = 3, pages = [], lessons = [], activeId = lessons[0
   }, {version, specs: pages, lessons, activeId, batches, naming, images});
   await open();
 }
+async function openDetailsFor(selector) {
+  await page.locator(selector).evaluate(node => {
+    for (let panel = node.closest('details'); panel; panel = panel.parentElement?.closest('details')) panel.open = true;
+  });
+}
+const openCourseExport = () => page.locator('#course-export-drawer').evaluate(panel => { panel.open = true; });
 // Run both real discovery producers on a synthetic page, then feed their reply through
 // the workspace's actual discovery/preflight/select/load/bind path. No injected course values.
 const COURSE_ORIGIN = 'https://rms-v5.xjtu.edu.cn';
@@ -358,19 +364,19 @@ function zipEntries(bytes, {utf8 = true} = {}) {
       });
       assert.equal(rollback.missing, true); assert.equal(rollback.failed, true);
       assert.deepEqual(rollback.afterMissing, rollback.before); assert.deepEqual(rollback.afterWrite, rollback.before); assert.equal(rollback.invalid, true); assert.deepEqual(rollback.afterInvalid, rollback.before, 'invalid ID cannot leave an earlier page flag committed');
-      await page.locator('#select-all').check(); await page.locator('#learning-exclude').click(); await idle();
+      await page.locator('#select-all').check(); await openDetailsFor('#learning-exclude'); await page.locator('#learning-exclude').click(); await idle();
       assert.equal((await stored()).pages.every(p => p.learningExcluded), true);
       await page.locator('#learning-view').selectOption('kept'); await count(0); assert.equal(await page.evaluate(() => selectedPages.size), 0);
       await page.locator('#learning-view').selectOption('excluded'); await count(3); await page.locator('#select-all').check();
-      await page.locator('#learning-restore').click(); await idle(); await count(0);
+      await openDetailsFor('#learning-restore'); await page.locator('#learning-restore').click(); await idle(); await count(0);
       await page.locator('#undo').click(); await idle(); await count(3);
       await page.reload(); await idle(); assert.equal((await stored()).pages.every(p => p.learningExcluded), true);
-      await page.locator('#learning-view').selectOption('all'); await page.locator('#knowledge-review').selectOption('no-content'); await settled();
+      await openDetailsFor('#knowledge-review'); await page.locator('#learning-view').selectOption('all'); await page.locator('#knowledge-review').selectOption('no-content'); await settled();
       assert.equal(await page.evaluate(() => PPTLibrary.knowledgeState(activeLesson, pages)), 'no-content');
       await page.reload(); await idle(); assert.equal(await page.locator('#knowledge-review').inputValue(), 'no-content');
       await page.evaluate(async () => { await bindLesson({...activeLesson.source, duration: 6}); });
       assert.equal(await page.locator('#knowledge-review').inputValue(), 'unreviewed');
-      await page.locator('#knowledge-review').selectOption('has-content'); await settled();
+      await openDetailsFor('#knowledge-review'); await page.locator('#knowledge-review').selectOption('has-content'); await settled();
       await page.evaluate(async () => {
         const metadata = {...pages[0], id: 4, order: 4096, sourceTime: 4}; delete metadata.assetBytes;
         await PPTPageStore.add(db, metadata, await PPTPageStore.asset(db, 1));
@@ -413,7 +419,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
         for (const lesson of lessons) { lesson.knowledgeReview = lesson.id === 'learn-b' ? 'no-content' : 'has-content'; lesson.knowledgeReviewEvidence = PPTLibrary.knowledgeEvidence(lesson, allPages.filter(p => p.lessonId === lesson.id)); await persistLesson(lesson); }
         controls();
       });
-      await page.locator('#export-view').selectOption('learning'); await page.evaluate(() => exportViewSave);
+      await page.locator('#export-target').selectOption('learning'); await page.evaluate(() => exportViewSave);
       const pdfImages = async (bytes, expected) => {
         const pdf = await PDFDocument.load(bytes); assert.equal(pdf.getPageCount(), expected.length);
         for (const [index, image] of expected.entries()) {
@@ -428,14 +434,17 @@ function zipEntries(bytes, {utf8 = true} = {}) {
         const target = path.join(output, `learning-export-${++downloadIndex}-${download.suggestedFilename()}`); await download.saveAs(target); await idle();
         return {bytes: fs.readFileSync(target), filename: download.suggestedFilename()};
       };
-      for (const [button, expected, zip] of [['#pdf', [1, 2], false], ['#export-zip', [1, 2], true], ['#selected-pdf', [2], false], ['#selected-zip', [2], true]]) {
+      await page.locator('#export-target').selectOption('learning'); await page.evaluate(() => exportViewSave);
+      for (const [button, expected, zip, target] of [['#pdf', [1, 2], false, 'learning'], ['#export-zip', [1, 2], true, 'learning'], ['#pdf', [0, 2], false, 'selected'], ['#export-zip', [0, 2], true, 'selected']]) {
+        await page.locator('#export-target').selectOption(target); await page.evaluate(() => exportViewSave);
         await page.evaluate(() => { selectedPages = new Set([11, 13]); updateSelection(); controls(); });
         const result = await take(() => page.locator(button).click());
         if (!zip) await pdfImages(result.bytes, expected);
         else { const entries = zipEntries(result.bytes, {utf8: false}); assert.equal(entries.length, expected.length); for (const [index, image] of expected.entries()) assert.deepEqual(entries[index].bytes, Buffer.from(images[image].split(',')[1], 'base64')); }
       }
-      await page.locator('#learning-view').selectOption('excluded'); assert.deepEqual(await ids(), [11]);
-      await page.locator('#batch-panel').evaluate(panel => { panel.open = true; });
+      await page.locator('#export-target').selectOption('learning'); await page.evaluate(() => exportViewSave);
+      await openDetailsFor('#learning-view'); await page.locator('#learning-view').selectOption('excluded'); assert.deepEqual(await ids(), [11]);
+      await openCourseExport(); await page.locator('#batch-panel').evaluate(panel => { panel.open = true; });
       const readReceipt = () => page.evaluate(async () => { const tx = db.transaction('settings'), read = tx.objectStore('settings').get('courseExport:' + currentCourseKey()); await new Promise(r => tx.oncomplete = r); return read.result.lastExport; });
       for (const button of ['#course-pdf', '#batch-course-pdf', '#course-zip', '#batch-course-zip', '[data-job-id="learn-job"] button:not(.batch-view)']) {
         const result = await take(() => page.locator(button).click());
@@ -450,6 +459,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
         }
       }
       const nativeReport = await take(() => page.locator('#course-report').click());
+      // The current-course report is available in the course export drawer just opened above.
       await page.evaluate(() => { window.__learningDownload = downloadBlob; downloadBlob = (blob, name, cache) => { window.__learningReport = {blob, name}; return __learningDownload(blob, name, cache); }; });
       let batchReport;
       try {
@@ -461,13 +471,13 @@ function zipEntries(bytes, {utf8 = true} = {}) {
       // Explicit full-lesson no-content must block a selected raw subset too.
       await choose(b.id); await page.locator('#learning-view').selectOption('all'); await page.locator('#select-all').check();
       assert.equal(await page.locator('#selected-pdf').isDisabled(), true); assert.equal(await page.locator('#pdf').isDisabled(), true);
-      await page.locator('#export-view').selectOption('raw'); await page.evaluate(() => exportViewSave);
+      await page.locator('#export-target').selectOption('auto'); await page.evaluate(() => exportViewSave);
       // Reopen the tool for the raw restoration download; the preceding burst's second same-name JSON delivery remains separately unproven.
       await page.reload(); await idle(); await page.locator('#select-all').check();
       assert.equal(await page.locator('#export-view').inputValue(), 'raw'); assert.equal(await page.locator('#knowledge-review').inputValue(), 'no-content');
-      await pdfImages((await take(() => page.locator('#selected-pdf').click())).bytes, [0]);
+      await pdfImages((await take(() => page.locator('#pdf').click())).bytes, [0]);
       // Freeze before the asynchronous writer: changing view, lesson, naming and metadata cannot rewrite the output or receipt.
-      await choose(a.id); await page.locator('#export-view').selectOption('learning'); await page.evaluate(() => exportViewSave);
+      await choose(a.id); await page.locator('#export-target').selectOption('learning'); await page.evaluate(() => exportViewSave);
       const key = await page.evaluate(() => currentCourseKey());
       await page.evaluate(() => {
         const writer = writeCoursePDF; window.restoreLearningWriter = () => { writeCoursePDF = writer; };
@@ -512,14 +522,14 @@ function zipEntries(bytes, {utf8 = true} = {}) {
           await persistLesson(lesson);
         }
       });
-      await page.locator('#export-view').selectOption('learning'); await page.evaluate(() => exportViewSave); await settled();
+      await page.locator('#export-target').selectOption('learning'); await page.evaluate(() => exportViewSave); await settled();
       const previousDocument = await page.evaluate(() => performance.timeOrigin);
       await page.reload(); await idle();
       assert(await page.evaluate(previous => performance.timeOrigin > previous, previousDocument), 'native consumer starts after a real document reload');
       assert.equal(await page.locator('#export-view').inputValue(), 'learning');
       const scope = await page.evaluate(() => ({active: activeLesson.id, currentKey: currentCourseKey(), batchKey: batchCourseKey(), batchPage, view: exportView}));
       assert.equal(scope.active, current.id); assert.notEqual(scope.batchKey, scope.currentKey); assert.equal(scope.batchPage, base); assert.equal(scope.view, 'learning');
-      await page.locator('#learning-view').selectOption('excluded'); await count(0);
+      await openDetailsFor('#learning-view'); await page.locator('#learning-view').selectOption('excluded'); await count(0);
       await page.locator('#batch-panel').evaluate(panel => { panel.open = true; });
       assert.equal(await page.locator('#batch-course-report').isDisabled(), false);
       // No downloadBlob/anchor/writer hook: consume this independent real button click's native file.
@@ -556,6 +566,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
         {id: 501, lessonId: 'learning-visual', image: 0, sourceTime: .25}, {id: 502, lessonId: 'learning-visual', image: 1, sourceTime: 1.25, learningExcluded: true},
       ]});
       await page.waitForFunction(() => !thumbnailReads && !thumbnailQueue.size);
+      await openDetailsFor('#learning-exclude');
       const observations = [];
       for (const [height, filename] of [[900, 'learning-normal-1440x900.png'], [720, 'learning-low-1440x720.png']]) {
         await page.setViewportSize({width: 1440, height}); await page.locator('#batch-panel').evaluate(panel => { panel.open = true; });
@@ -577,7 +588,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
       await page.screenshot({path: path.join(output, 'learning-suggestions-low-1440x720.png')});
       await page.keyboard.press('Escape'); assert.equal(await page.locator('#learning-dialog').isVisible(), false);
       await page.setViewportSize({width: 1440, height: 900}); await page.locator('#learning-view').selectOption('all');
-      await page.locator('#knowledge-review').selectOption('no-content'); await settled(); await page.locator('#export-view').selectOption('learning'); await page.evaluate(() => exportViewSave);
+      await openDetailsFor('#knowledge-review'); await page.locator('#knowledge-review').selectOption('no-content'); await settled(); await page.locator('#export-target').selectOption('learning'); await page.evaluate(() => exportViewSave);
       assert.equal(await page.locator('#pdf').isDisabled(), true); await page.screenshot({path: path.join(output, 'learning-empty-disabled-1440x900.png')});
       fs.writeFileSync(path.join(output, 'learning-visual.json'), JSON.stringify({observations, keyboard: ['view select', 'visible select-all Space', 'exclude Enter', 'undo ControlOrMeta+z', 'suggestions Enter', 'cancel Escape'], emptyLearningPDFDisabled: true}, null, 2));
     });
@@ -728,9 +739,9 @@ function zipEntries(bytes, {utf8 = true} = {}) {
       assert.equal(before.lessons[0].source.sourceKey, originalKey);
       assert.equal(await page.evaluate(() => mediaContext.audioOmitted), true);
       await page.locator('#shot').click(); await count(1); const saved = await stored();
-      await page.locator('#release-cache').click(); await idle(); await load(source); await settled();
+      await openDetailsFor('#release-cache'); await page.locator('#release-cache').click(); await idle(); await load(source); await settled();
       assert.equal((await stored()).activeId, before.activeId); assert.deepEqual((await stored()).assets, saved.assets);
-      await page.locator('#tab-source').click(); await page.locator('#video-only').uncheck(); await page.evaluate(async () => { await mediaRecoverySave; }); await page.reload(); await idle();
+      await page.locator('#tab-source').click(); await openDetailsFor('#video-only'); await page.locator('#video-only').uncheck(); await page.evaluate(async () => { await mediaRecoverySave; }); await page.reload(); await idle();
       assert.equal(await page.locator('#video-only').isChecked(), false); await load(source);
       assert.equal(await page.evaluate(() => mediaContext.audioOmitted), false); assert.equal((await stored()).activeId, before.activeId);
     });
@@ -821,7 +832,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
     await test('media invalid video initialization never binds while valid black frames remain usable', async () => {
       await seed({lessons: [lesson('media-video-keep')], pages: [{lessonId: 'media-video-keep', sourceKey: fileKey}]});
       const before = await stored();
-      await page.locator('#tab-source').click(); await page.locator('#video-only').uncheck(); await page.evaluate(() => mediaRecoverySave);
+      await page.locator('#tab-source').click(); await openDetailsFor('#video-only'); await page.locator('#video-only').uncheck(); await page.evaluate(() => mediaRecoverySave);
       await page.evaluate(() => {
         window.invalidInitEvents = []; window.invalidInitListeners = ['loadstart', 'loadedmetadata', 'loadeddata', 'seeking', 'seeked', 'error', 'emptied'].map(type => {
           const fn = () => { const q = video.getVideoPlaybackQuality(); invalidInitEvents.push({type, now: performance.now(), time: video.currentTime, readyState: video.readyState, seeking: video.seeking, width: video.videoWidth, height: video.videoHeight, error: video.error?.code, total: q.totalVideoFrames, dropped: q.droppedVideoFrames}); };
@@ -974,8 +985,8 @@ function zipEntries(bytes, {utf8 = true} = {}) {
         assert.deepEqual((await stored()).lessons[0].course, wanted, 'same-source reopen preserves valid metadata before discovery');
         if (variant === 'capture') {
           const id = (await stored()).lessons[0].id;
-          await page.locator('#tab-source').click(); await page.getByText('手动视频地址', {exact: true}).click();
-          await page.locator('#url').fill(url + '&token=renewed'); await page.locator('#load-url').click();
+          await page.locator('#tab-source').click(); await openDetailsFor('#advanced-import'); await page.getByText('手动视频地址', {exact: true}).click();
+          await openDetailsFor('#url'); await page.locator('#url').fill(url + '&token=renewed'); await page.locator('#load-url').click();
           await page.waitForFunction(() => sourceReady && !busy()); await settled();
           const renewed = (await stored()).lessons;
           assert.equal(renewed.length, 1); assert.equal(renewed[0].id, id);
@@ -1221,7 +1232,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
       await settled(); const other = (await stored()).pages.filter(page => page.lessonId === secondId);
       await choose(firstId); await load(); assert.equal(await page.evaluate(() => activeLesson.id), firstId);
       await page.locator('#tab-export').click(); await page.locator('#course-name').fill('甲课次手工名称');
-      await page.locator('#tab-source').click(); await page.locator('#share-panel').evaluate(panel => { panel.open = true; });
+      await page.locator('#tab-source').click(); await openDetailsFor('#share-panel'); await page.locator('#share-panel').evaluate(panel => { panel.open = true; });
       await page.locator('#stable').fill('2.5'); await page.locator('#tab-extraction').click();
       await page.locator('#mode').selectOption('0.5'); await page.locator('#diff').fill('2.4'); await page.locator('#dedupe').uncheck();
       await page.locator('#crop-select').click();
@@ -1295,7 +1306,10 @@ function zipEntries(bytes, {utf8 = true} = {}) {
       assert.match(await page.locator('[data-job-id="pending-zero"] .batch-state').textContent(), /框选/);
       assert.equal(await page.locator('#batch-start').isDisabled(), true);
       assert.equal(await page.evaluate(() => sourceReady || video.hasAttribute('src')), false);
-      assert.equal(await page.locator('#batch-panel').evaluate(panel => panel.getBoundingClientRect().width > 850), true);
+      assert.equal(await page.locator('#batch-panel').evaluate(panel => {
+        const width = panel.getBoundingClientRect().width, parent = panel.closest('#workspace-tools').getBoundingClientRect().width;
+        return width >= 300 && width <= parent;
+      }), true);
     });
 
     await test('discovery polling retains 26 rows, shows failures, retries and restores metadata', async () => {
@@ -1533,7 +1547,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
       await seed({lessons: [lesson('release', {crop: savedCrop})], pages: [{id: 60, lessonId: 'release', sourceKey: fileKey, sourceName: path.basename(fixture)}]});
       await load(); await settled(); const before = await stored();
       assert.deepEqual(await page.evaluate(() => crop), savedCrop);
-      await page.locator('#release-cache').click();
+      await openDetailsFor('#release-cache'); await page.locator('#release-cache').click();
       await page.waitForFunction(() => !busy() && !sourceReady && document.querySelector('#status').textContent.includes('已释放视频缓存'));
       assert.deepEqual(await page.evaluate(() => crop), savedCrop);
       assert.equal(await page.locator('#video').getAttribute('src'), null);
@@ -1559,7 +1573,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
         return window.libraryCacheEntries();
       });
       assert.equal(filesBefore.length, 1, 'a real isolated OPFS cache exists before the failure');
-      await page.locator('#release-cache').click();
+      await openDetailsFor('#release-cache'); await page.locator('#release-cache').click();
       await page.waitForFunction(() => !busy() && !sourceReady && document.querySelector('#status').textContent.includes('Injected lesson persistence failure'));
       assert.match(await page.locator('#status').textContent(), /释放视频缓存失败/);
       assert.deepEqual(await page.evaluate(() => ({sourceReady, objectURL, hls, stream, videoCache, loadedIdentity})),
@@ -1965,6 +1979,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
       const historical = await stored(), savedLesson = historical.lessons[0];
       assert.equal(savedLesson.task.coverage.reachedEnd, true); assert.equal(savedLesson.task.checkpoint, 2.95);
       const readReport = async label => {
+        await openCourseExport();
         const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#course-report').click()]);
         const target = path.join(output, label + '.json'); await download.saveAs(target); await idle();
         return JSON.parse(fs.readFileSync(target, 'utf8'));
@@ -2010,6 +2025,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
         batchPage = other; batchJobs = structuredClone(snapshot.jobs); renderBatchJobs(); controls();
       }, {other, job, missing});
       const readReport = async (button, label) => {
+        await openCourseExport();
         const [download] = await Promise.all([page.waitForEvent('download'), page.locator(button).click()]);
         const target = path.join(output, label + '.json'); await download.saveAs(target); await idle();
         return JSON.parse(fs.readFileSync(target, 'utf8'));
@@ -2077,6 +2093,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
         {id: 801, lessonId: a.id, order: 2048, sourceTime: 2}, {id: 802, lessonId: a.id, order: 1024, sourceTime: 1}, {id: 803, lessonId: b.id},
       ]});
       const readReport = async button => {
+        await page.locator('#course-export-drawer').evaluate(panel => { panel.open = true; });
         const [download] = await Promise.all([page.waitForEvent('download'), page.locator(button).click()]);
         const target = path.join(output, button.slice(1) + '.json'); await download.saveAs(target); await idle();
         return JSON.parse(fs.readFileSync(target, 'utf8'));
@@ -2164,6 +2181,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
       await page.reload(); await count(1);
       assert.equal(await page.locator('[data-job-id="interrupted-job"] input').isChecked(), false);
       await page.locator('#tab-export').click();
+      await openCourseExport();
       const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#course-zip').click()]);
       assert.equal(download.suggestedFilename(), course.name + '-课次PDF.zip');
       const zipPath = path.join(output, download.suggestedFilename()); await download.saveAs(zipPath); await idle();
@@ -2377,7 +2395,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
         assert.deepEqual(await page.evaluate(() => namingInfo()), renamed);
         assert.deepEqual(await page.evaluate(() => ({course: activeLesson.course, namingManual: activeLesson.namingManual})),
           {course: sourceBefore.course, namingManual: false}, 'queued naming writes have not published to the live lesson');
-        await page.locator('#tab-extraction').click(); await page.locator('#crop-reuse').click();
+        await page.locator('#tab-extraction').click(); await openDetailsFor('#crop-reuse'); await page.locator('#crop-reuse').click();
         assert.match(await page.locator('#crop-reuse-summary').textContent(), /本课程 1 个课次/);
         await page.locator('#crop-reuse-agree').check(); await page.locator('#crop-reuse-apply').click();
         assert.equal(await page.evaluate(() => cropReuseWriting), true);
@@ -2419,12 +2437,12 @@ function zipEntries(bytes, {utf8 = true} = {}) {
       }, base);
       await idle(); await page.locator('#tab-extraction').click();
       assert.equal(await page.locator('#crop-reuse').isEnabled(), true);
-      const before = await stored(); await page.locator('#crop-reuse').click();
+      const before = await stored(); await openDetailsFor('#crop-reuse'); await page.locator('#crop-reuse').click();
       assert.match(await page.locator('#crop-reuse-summary').textContent(), /本课程 3 个课次/);
       assert.equal(await page.locator('#crop-reuse-apply').isDisabled(), true);
       assert.equal(await page.locator('#library-manage').isDisabled(), true);
       await page.locator('#crop-reuse-cancel').click(); assert.deepEqual(await stored(), before);
-      await page.locator('#crop-reuse').click(); await page.locator('#crop-reuse-agree').check();
+      await openDetailsFor('#crop-reuse'); await page.locator('#crop-reuse').click(); await page.locator('#crop-reuse-agree').check();
       await page.evaluate(() => {
         window.cropOriginalPut = IDBObjectStore.prototype.put;
         IDBObjectStore.prototype.put = function(value, key) {
@@ -2444,7 +2462,7 @@ function zipEntries(bytes, {utf8 = true} = {}) {
       }
       for (const id of ['done', 'manual']) assert.deepEqual(saved.find(job => job.id === id), before.batches.find(batch => batch.page === base).jobs.find(job => job.id === id));
       assert.deepEqual(after.batches.find(batch => batch.page === other), before.batches.find(batch => batch.page === other));
-      await page.locator('#crop-reuse').click(); await page.locator('#crop-reuse-agree').check();
+      await openDetailsFor('#crop-reuse'); await page.locator('#crop-reuse').click(); await page.locator('#crop-reuse-agree').check();
       await page.evaluate(() => { window.cropRenderBatch = renderBatchJobs; renderBatchJobs = () => { throw Error('synthetic crop render failure'); }; });
       await page.locator('#crop-reuse-apply').click(); await page.waitForFunction(() => !cropReuseWriting && $('status').textContent.includes('synthetic crop render failure'));
       assert.match(await page.locator('#status').textContent(), /复用设置已保存.*界面更新失败/);

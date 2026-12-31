@@ -53,6 +53,14 @@ async function storedPageSnapshot(page) {
       .sort((a, b) => a.lessonId.localeCompare(b.lessonId) || a.order - b.order || a.id - b.id);
   });
 }
+async function openDetailsFor(page, selector) {
+  await page.locator(selector).evaluate(node => {
+    for (let panel = node.closest('details'); panel; panel = panel.parentElement?.closest('details')) panel.open = true;
+  });
+}
+async function revealManualAddress(page) {
+  await openDetailsFor(page, '#url');
+}
 async function verifyCacheRelease(page, label) {
   const retained = async () => ({pages: await storedPageSnapshot(page), ...await page.evaluate(() => ({
     activePageIds: pages.map(page => page.id), naming: namingInfo(), manual: namingManual, namingPage,
@@ -61,6 +69,7 @@ async function verifyCacheRelease(page, label) {
   }))});
   const before = await retained(), oldURL = await page.evaluate(() => objectURL);
   assert.equal(await page.locator('#release-cache').isEnabled(), true, label + ': cache can be released');
+  await openDetailsFor(page, '#release-cache');
   await page.locator('#release-cache').click();
   // Edge can retain the last currentSrc string after detachment. Verify the
   // unloaded player, empty buffers and revoked URL instead of that stale label.
@@ -198,6 +207,7 @@ async function main() {
     // migrated lesson finishes its restore writes, so wait for the control that
     // this step is about to click instead of only for the shell to unlock.
     await page.waitForFunction(() => !document.querySelector('.app-shell').inert && !document.querySelector('#source-show-all').disabled);
+    await openDetailsFor(page, '#source-show-all');
     await page.locator('#source-show-all').check().catch(async error => {
       await page.screenshot({path: path.join(output, 'source-checkbox-failure.png'), fullPage: true});
       console.error('Source checkbox diagnostics:', await page.locator('#source-show-all').evaluate(node => {
@@ -305,7 +315,7 @@ async function main() {
     assert.equal(await page.locator('#course-name').inputValue(), '手动/课程', 'new course cannot overwrite retained page naming');
     // Loading the other source selects its own lesson and preserves the previous lesson exactly.
     const firstLesson = await storedPageSnapshot(page);
-    await page.locator('summary').filter({hasText: '手动视频地址'}).click();
+    await revealManualAddress(page);
     await page.locator('#url').fill(origin + '/lecture_other.mp4'); await page.locator('#load-url').click();
     await page.waitForFunction(() => !document.querySelector('#run').disabled);
     assert.equal(await page.locator('#pages article').count(), 0, 'new lesson starts with its own empty review list');
@@ -333,6 +343,7 @@ async function main() {
     await page.waitForFunction(() => !document.querySelector('#load-url').disabled);
     // The manual address panel is already open after reloading the source above.
     await page.locator('#tab-source').click();
+    await revealManualAddress(page);
     await page.locator('#url').fill(origin + '/lecture_2.m3u8'); await page.locator('#load-url').click();
     await page.waitForFunction(() => !document.querySelector('#run').disabled, {timeout: 15000});
     await page.locator('#tab-extraction').click();
@@ -432,6 +443,7 @@ async function main() {
     await verifyCacheRelease(page, 'local video');
     // A server error must be actionable and preserve all extracted pages.
     const retained = await page.locator('#pages article').count(), beforeError = await storedPageSnapshot(page);
+    await revealManualAddress(page);
     await page.locator('#url').fill(origin + '/missing_2.mp4'); await page.locator('#load-url').click();
     await page.waitForFunction(() => document.querySelector('#status').textContent.includes('HTTP 404'));
     assert.equal(await page.locator('#pages article').count(), retained);

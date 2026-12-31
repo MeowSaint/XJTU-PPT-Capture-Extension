@@ -122,6 +122,16 @@ async function load(file) {
     finally { await selection.dispose(); }
   }
 }
+async function openHeaderMenu() {
+  const menu = page.locator('#header-menu');
+  if (await menu.evaluate(node => node.hidden)) await page.locator('#more-menu-toggle').click();
+  await menu.waitFor({state: 'visible'});
+}
+async function openDetailsFor(selector) {
+  await page.locator(selector).evaluate(node => {
+    for (let panel = node.closest('details'); panel; panel = panel.parentElement?.closest('details')) panel.open = true;
+  });
+}
 async function test(name, body) {
   if (process.env.PPT_TEST_FILTER && !new RegExp(process.env.PPT_TEST_FILTER).test(name)) return;
   await body(); results.push(name); console.log('PASS ' + name);
@@ -189,7 +199,9 @@ function zipEntries(bytes) {
       assert.equal(await page.locator('#go-source, #go-extraction, #go-results, .workflow-nav').count(), 0);
       await page.evaluate(() => localStorage.removeItem('ppt-capture-theme'));
       await page.emulateMedia({colorScheme: 'dark'}); await page.reload(); await idle();
-      const theme = page.getByRole('switch', {name: '深色模式'});
+      await openHeaderMenu();
+      const theme = page.locator('#theme-toggle');
+      assert.equal(await page.getByRole('switch', {name: '深色模式'}).count(), 1, 'theme is an accessible switch inside the header menu');
       assert.equal(await theme.getAttribute('aria-checked'), 'true');
       assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark');
       await page.emulateMedia({colorScheme: 'light'});
@@ -197,6 +209,7 @@ function zipEntries(bytes) {
       await theme.focus(); await page.keyboard.press('Space');
       assert.equal(await theme.getAttribute('aria-checked'), 'true');
       await page.reload(); await idle();
+      await openHeaderMenu();
       assert.equal(await theme.getAttribute('aria-checked'), 'true', 'manual dark overrides a light system after reload');
       await theme.focus(); await page.keyboard.press('Enter');
       await page.emulateMedia({colorScheme: 'dark'});
@@ -204,14 +217,17 @@ function zipEntries(bytes) {
       await page.reload(); await idle();
       assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'light');
       await page.screenshot({path: path.join(output, 'appearance-light-empty.png'), fullPage: true});
+      await openHeaderMenu();
       await theme.click();
       await page.screenshot({path: path.join(output, 'appearance-dark-empty.png'), fullPage: true});
       for (const [width, height] of [[1280, 720], [1440, 900], [390, 844]]) {
         await page.setViewportSize({width, height});
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await openHeaderMenu();
         const box = await theme.boundingBox(); assert(box.x >= 0 && box.x + box.width <= width);
         await theme.click(); assert.equal(await theme.getAttribute('aria-checked'), 'false');
         if (width === 390) await page.screenshot({path: path.join(output, 'appearance-narrow.png'), fullPage: true});
+        await openHeaderMenu();
         await theme.click();
       }
       await page.evaluate(() => localStorage.removeItem('ppt-capture-theme'));
@@ -230,8 +246,10 @@ function zipEntries(bytes) {
           }
         });
         await blockedPage.goto(origin + '/capture.html');
-        const blockedTheme = blockedPage.getByRole('switch', {name: '深色模式'});
         await blockedPage.waitForFunction(() => !document.querySelector('.app-shell').inert);
+        await blockedPage.locator('#more-menu-toggle').click();
+        assert.equal(await blockedPage.getByRole('switch', {name: '深色模式'}).count(), 1);
+        const blockedTheme = blockedPage.locator('#theme-toggle');
         assert.equal(await blockedTheme.getAttribute('aria-checked'), 'false');
         await blockedTheme.click();
         assert.equal(await blockedTheme.getAttribute('aria-checked'), 'true', 'a blocked store still permits switching');
@@ -253,17 +271,19 @@ function zipEntries(bytes) {
       assert.equal(await gallery.evaluate(node => getComputedStyle(node).scrollbarColor), before.color);
       assert.equal(await gallery.evaluate(node => node.clientWidth), before.width);
       await page.screenshot({path: path.join(output, 'appearance-light-gallery.png'), fullPage: true});
+      await openHeaderMenu();
       await page.getByRole('switch', {name: '深色模式'}).click();
       await page.screenshot({path: path.join(output, 'appearance-dark-gallery.png'), fullPage: true});
+      await openHeaderMenu();
       await page.getByRole('switch', {name: '深色模式'}).click();
       await page.setViewportSize({width: 1440, height: 600});
       await page.locator('#tab-source').click();
       await page.locator('#panel-source details').evaluateAll(nodes => nodes.forEach(node => { node.open = true; }));
-      const sidebar = page.locator('#panel-source');
+      const sidebar = page.locator('#workspace-tools');
       assert(await sidebar.evaluate(node => node.scrollHeight > node.clientHeight));
       await sidebar.evaluate(node => { node.scrollTop = node.scrollHeight; });
-      await page.waitForFunction(() => $('panel-source').classList.contains('is-scrolling'));
-      await page.waitForFunction(() => !$('panel-source').classList.contains('is-scrolling'));
+      await page.waitForFunction(() => $('workspace-tools').classList.contains('is-scrolling'));
+      await page.waitForFunction(() => !$('workspace-tools').classList.contains('is-scrolling'));
       await page.setViewportSize({width: 390, height: 844});
       await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
       await page.waitForFunction(() => document.documentElement.classList.contains('is-scrolling'));
@@ -275,12 +295,16 @@ function zipEntries(bytes) {
     });
 
     if (!process.argv.includes('--motion-only')) await test('source, batch and export scopes are discoverable in desktop and narrow workspaces', async () => {
-      assert.equal(await page.locator('#batch-panel').evaluate(panel => !!panel.closest('.workspace-sheet') && !panel.closest('.setting-panel')), true, 'batch work has a permanent wide workspace entry');
+      assert.equal(await page.locator('#batch-panel').evaluate(panel => !!panel.closest('#workspace-tools') && !panel.closest('#results') && panel.hidden), true, 'batch work is contextual and starts folded away in the capture step');
+      assert.equal(await page.locator('.result-export').isVisible(), false, 'export stays hidden until the workspace has pages');
       assert.equal(await page.locator('#pdf, #export-zip, #selected-pdf, #selected-zip, #filename-preview, #export-settings').evaluateAll(nodes => nodes.length === 6 && nodes.every(node => node.closest('#results'))), true, 'scope, filename and settings shortcut are beside results');
+      await seed([{id: 1, image: 0}, {id: 2, image: 1}], {course: {name: '', date: '', start: ''}, page: '', manual: false});
+      assert.equal(await page.locator('.result-export').isVisible(), true, 'export appears once the review step has pages');
       assert.equal(await page.locator('#export-view').inputValue(), 'raw', 'a fresh workspace defaults to raw export');
-      assert.equal(await page.locator('#export-scope').textContent(), '原始全部 · 0 / 0 页', 'raw scope reports both retained and total counts');
+      assert.equal(await page.locator('#export-scope').textContent(), '自动 · 全部保留页 · 2 / 2 页', 'automatic scope reports both retained and total counts');
       assert.match(await page.locator('#current-lesson').textContent(), /当前整理/);
       assert.match(await page.locator('#batch-course-context').textContent(), /批量列表/);
+      assert.equal(await page.locator('#workspace-tools').evaluate(node => node.getBoundingClientRect().right < document.querySelector('#results').getBoundingClientRect().left), true, 'capture and results are two side-by-side steps on desktop');
       await page.locator('#export-settings').click();
       assert.equal(await page.locator('#tab-export').getAttribute('aria-selected'), 'true');
       assert.equal(await page.locator('#course-name').evaluate(input => input === document.activeElement), true, 'shortcut immediately focuses editable naming');
@@ -290,12 +314,25 @@ function zipEntries(bytes) {
       await page.locator('#sources').selectOption(origin + '/0-long-source.mp4');
       assert.equal(await page.locator('#selected-source-name').textContent(), name);
       assert.match(await page.locator('#source-track-hint').textContent(), /0 路.*框选/);
+      await page.evaluate(() => {
+        batchPage = location.origin + '/study-capture-courses/72/preview-detail/list';
+        const course = {name: '模式识别', date: '2026-11-04', start: '08:00:00'};
+        batchJobs = [
+          {id: 'review-auto', course, sourceName: '2-课堂录像.mp4', url: location.origin + '/2-fixture.mp4', selected: true, state: 'pending', requiresCrop: false, options: []},
+          {id: 'review-zero', course, sourceName: '0-待确认 PPT 区域的课堂录像.mp4', url: location.origin + '/0-fixture.mp4', selected: false, state: 'needs-crop', requiresCrop: true, cropConfirmed: false, options: []}
+        ];
+        renderBatchJobs();
+      });
+      assert.equal(await page.locator('#batch-panel').evaluate(panel => !panel.hidden), true, 'batch controls appear when a course batch is loaded');
       for (const [width, height] of [[1440, 900], [390, 844]]) {
         await page.setViewportSize({width, height});
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'long source names never cause horizontal overflow');
         assert.equal(await page.locator('#selected-source-name').evaluate(node => node.scrollWidth <= node.clientWidth && getComputedStyle(node).whiteSpace !== 'nowrap'), true, 'full selected name wraps instead of truncating');
-        await page.locator('#batch-panel > summary').click();
-        const batch = await page.locator('#batch-panel').boundingBox(); assert(batch.width > (width === 390 ? 340 : 850), 'batch controls use workspace width');
+        if (!await page.locator('#batch-panel').evaluate(panel => panel.open)) await page.locator('#batch-panel > summary').click();
+        assert.equal(await page.locator('#batch-jobs .batch-job').count(), 2, 'expanded batch context exposes each lesson row');
+        const batch = await page.locator('#batch-panel').boundingBox();
+        const available = await page.locator('#workspace-tools').evaluate(node => node.clientWidth);
+        assert(batch.width >= 300 && batch.width <= available, 'batch controls stay inside the capture step instead of spanning the workspace');
         await page.locator('#batch-panel > summary').click();
       }
       await page.setViewportSize({width: 1440, height: 900});
@@ -308,11 +345,16 @@ function zipEntries(bytes) {
       assert.equal(await page.locator('[role="tabpanel"]:visible').count(), 1);
       await page.locator('#export-settings').click(); await page.keyboard.type('motion input');
       assert.equal(await page.locator('#course-name').inputValue(), 'motion input', 'typing is not deferred until panel motion finishes');
-      await page.locator('#tab-source').focus(); await page.keyboard.press('ArrowRight');
-      const beforeReverse = await page.locator('#tab-marker').boundingBox();
-      await page.keyboard.press('ArrowLeft');
-      const afterReverse = await page.locator('#tab-marker').boundingBox();
-      assert(Math.abs(afterReverse.x - beforeReverse.x) < beforeReverse.width * .65, 'reversal continues from its rendered position instead of snapping to a tab endpoint');
+      const reversal = await page.evaluate(() => {
+        const source = $('tab-source'), marker = $('tab-marker');
+        const key = value => source.dispatchEvent(new KeyboardEvent('keydown', {key: value, bubbles: true, cancelable: true}));
+        source.focus(); key('ArrowRight');
+        const before = marker.getBoundingClientRect(), afterRight = before.x;
+        key('ArrowLeft');
+        const after = marker.getBoundingClientRect();
+        return {before: afterRight, after: after.x, width: before.width};
+      });
+      assert(Math.abs(reversal.after - reversal.before) < reversal.width * .65, 'reversal continues from its rendered position instead of snapping to a tab endpoint');
       await page.keyboard.press('ArrowRight');
       assert(await page.evaluate(() => document.getAnimations().some(animation => animation.playState === 'running')), 'normal mode provides local feedback');
       await page.emulateMedia({reducedMotion: 'reduce'});
@@ -559,7 +601,7 @@ function zipEntries(bytes) {
       await atTime(2.5); await page.locator('#pages article img').first().click(); await page.keyboard.press('v');
       await page.waitForFunction(() => Math.abs(document.querySelector('#video').currentTime - 1.25) < 0.01);
       await page.keyboard.press('Escape');
-      await page.locator('#release-cache').click(); await idle(); await page.locator('#pages .slide-time').first().click();
+      await openDetailsFor('#release-cache'); await page.locator('#release-cache').click(); await idle(); await page.locator('#pages .slide-time').first().click();
       assert.match(await page.locator('#status').textContent(), /重新加载/); await count(5);
     });
 
@@ -567,7 +609,7 @@ function zipEntries(bytes) {
       const specs = [1, 2, 3].map(id => ({id, sourceTime: id, sourceKey: 'file:chain'}));
       await seed(specs); const original = await stored();
       await page.evaluate(() => { const revoke = URL.revokeObjectURL; window.reviewRevoked = []; URL.revokeObjectURL = url => { window.reviewRevoked.push(url); revoke(url); }; });
-      await page.locator('#clean-similar').click(); await page.locator('#similar-both').waitFor({state: 'visible'});
+      await openDetailsFor('#clean-similar'); await page.locator('#clean-similar').click(); await page.locator('#similar-both').waitFor({state: 'visible'});
       assert.equal(await page.evaluate(() => document.activeElement.id), 'similar-both');
       assert.match(await page.locator('#similar-earlier-meta').textContent(), /第 1 页.*00:01/);
       assert.match(await page.locator('#similar-later-meta').textContent(), /第 2 页.*00:02/);
@@ -579,20 +621,20 @@ function zipEntries(bytes) {
       await page.keyboard.press('Escape'); await idle(); assert.deepEqual(await stored(), original);
       assert(await page.evaluate(urls => urls.every(url => window.reviewRevoked.includes(url)), secondURLs));
       assert.equal(await page.locator('#undo').isDisabled(), true);
-      await page.locator('#clean-similar').click(); await page.locator('#similar-earlier').click(); await page.locator('#similar-later').click();
+      await openDetailsFor('#clean-similar'); await page.locator('#clean-similar').click(); await page.locator('#similar-earlier').click(); await page.locator('#similar-later').click();
       await page.locator('#similar-confirm').waitFor({state: 'visible'}); assert.deepEqual(await stored(), original);
       await page.locator('#similar-cancel').click(); await idle(); assert.deepEqual(await stored(), original);
-      await page.locator('#clean-similar').click(); await page.locator('#similar-earlier').click(); await page.locator('#similar-later').click();
+      await openDetailsFor('#clean-similar'); await page.locator('#clean-similar').click(); await page.locator('#similar-earlier').click(); await page.locator('#similar-later').click();
       await page.locator('#similar-confirm').click(); await count(1); assert.deepEqual(await ids(), [3]);
       await page.locator('#undo').click(); await count(3); assert.deepEqual(await stored(), original);
       await page.waitForFunction(() => [...document.querySelectorAll('#pages img')].every(image => image.complete && image.naturalWidth));
-      await page.locator('#clean-similar').click(); await page.locator('#similar-both').click(); await page.locator('#similar-earlier').click();
+      await openDetailsFor('#clean-similar'); await page.locator('#clean-similar').click(); await page.locator('#similar-both').click(); await page.locator('#similar-earlier').click();
       await page.locator('#similar-confirm').click(); await count(2); assert.deepEqual(await ids(), [1, 2]);
       await page.locator('#undo').click(); await count(3);
-      await page.locator('#clean-similar').click(); await page.locator('#similar-later').click(); await page.locator('#similar-both').click();
+      await openDetailsFor('#clean-similar'); await page.locator('#clean-similar').click(); await page.locator('#similar-later').click(); await page.locator('#similar-both').click();
       await page.locator('#similar-confirm').click(); await count(2); assert.deepEqual(await ids(), [2, 3]);
       await page.locator('#undo').click(); await count(3);
-      await page.locator('#clean-similar').click(); await page.locator('#similar-both').click(); await page.locator('#similar-both').click();
+      await openDetailsFor('#clean-similar'); await page.locator('#clean-similar').click(); await page.locator('#similar-both').click(); await page.locator('#similar-both').click();
       await page.locator('#similar-confirm').click(); await count(3); assert.deepEqual(await stored(), original);
     });
 
@@ -605,7 +647,7 @@ function zipEntries(bytes) {
           await new Promise(resolve => { window.releaseCandidate = resolve; }); return assets;
         };
       });
-      await page.locator('#clean-similar').click(); await page.waitForFunction(() => !!window.releaseCandidate);
+      await openDetailsFor('#clean-similar'); await page.locator('#clean-similar').click(); await page.waitForFunction(() => !!window.releaseCandidate);
       await page.locator('#similar-cancel').click(); await idle();
       await page.evaluate(async () => { window.releaseCandidate(); await new Promise(resolve => requestAnimationFrame(resolve)); });
       assert.equal(await page.locator('#similar-dialog').evaluate(dialog => dialog.open), false);
@@ -618,7 +660,7 @@ function zipEntries(bytes) {
           return read(...args);
         };
       });
-      await page.locator('#clean-similar').click(); await page.locator('#similar-both').waitFor({state: 'visible'});
+      await openDetailsFor('#clean-similar'); await page.locator('#clean-similar').click(); await page.locator('#similar-both').waitFor({state: 'visible'});
       const urls = await page.evaluate(() => similarReview.urls.slice());
       await page.locator('#similar-earlier').click(); await idle();
       assert.match(await page.locator('#status').textContent(), /Injected advance failure/);
@@ -641,18 +683,18 @@ function zipEntries(bytes) {
         await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); });
       });
       const original = await stored();
-      await page.locator('#clean-similar').click(); await page.locator('#similar-earlier').click();
+      await openDetailsFor('#clean-similar'); await page.locator('#clean-similar').click(); await page.locator('#similar-earlier').click();
       await page.locator('#similar-confirm').waitFor({state: 'visible'});
       assert.deepEqual(await page.evaluate(() => similarReview.remove), [2], 'A/C must be compared after retaining A, not the deleted B/C pair');
       await abortNextReview(); await page.locator('#similar-confirm').click(); await count(3);
       assert.match(await page.locator('#status').textContent(), /删除失败/); assert.deepEqual(await stored(), original);
       await page.evaluate(() => { const read = PPTPageStore.assets; PPTPageStore.assets = async () => { PPTPageStore.assets = read; throw Error('Injected candidate read failure'); }; });
-      await page.locator('#clean-similar').click(); await idle(); assert.deepEqual(await stored(), original);
+      await openDetailsFor('#clean-similar'); await page.locator('#clean-similar').click(); await idle(); assert.deepEqual(await stored(), original);
       assert.match(await page.locator('#status').textContent(), /Injected candidate read failure/);
       assert.equal(await page.locator('#similar-dialog').evaluate(dialog => dialog.open), false);
       assert.equal(await page.locator('#similar-earlier-img').getAttribute('src'), null);
       await seed([{id: 1, sourceTime: 1, sourceKey: 'a'}, {id: 2, sourceTime: 2, sourceKey: 'a', w: 320}]);
-      await page.locator('#clean-similar').click(); await idle(); assert.match(await page.locator('#status').textContent(), /没有发现/);
+      await openDetailsFor('#clean-similar'); await page.locator('#clean-similar').click(); await idle(); assert.match(await page.locator('#status').textContent(), /没有发现/);
       await seed([]); assert.equal(await page.locator('#clean-similar').isDisabled(), true);
       await page.evaluate(() => cleanSimilar()); await count(0); assert.equal(await page.locator('#similar-dialog').evaluate(dialog => dialog.open), false);
     });
@@ -671,7 +713,7 @@ function zipEntries(bytes) {
       await seed(specs); const original = await stored(), legacy = original.pages.slice(-2);
       assert(legacy.every(record => !Object.hasOwn(record, 'sourceKey') && record.sig.length === 192 * 108 * 4));
       assert.deepEqual(legacy[0].sig, legacy[1].sig); assert(legacy[0].sourceTime < legacy[1].sourceTime);
-      await page.locator('#clean-similar').click();
+      await openDetailsFor('#clean-similar'); await page.locator('#clean-similar').click();
       await page.locator('#similar-later').click(); await page.locator('#similar-later').click();
       await page.locator('#similar-confirm').waitFor({state: 'visible'});
       assert.deepEqual(await stored(), original, 'pending decisions never delete before final confirmation');
@@ -679,19 +721,25 @@ function zipEntries(bytes) {
       assert.deepEqual(await ids(), Array.from({length: 14}, (_, i) => i + 3));
       assert.deepEqual((await stored()).pages.slice(-2), legacy, 'keyless legacy pair is retained unchanged');
       await page.locator('#undo').click(); await count(16); assert.deepEqual(await stored(), original);
-      await page.locator('#clean-similar').click();
+      await openDetailsFor('#clean-similar'); await page.locator('#clean-similar').click();
       await page.locator('#similar-later').click(); await page.locator('#similar-later').click();
       await page.locator('#similar-confirm').waitFor({state: 'visible'});
       assert.deepEqual(await stored(), original, 'pending decisions never delete before final confirmation');
       await page.locator('#similar-confirm').click(); await count(14);
     });
 
-    await test('ZIP and A4 handout download every retained page regardless of selection; invalid naming surfaces export pane', async () => {
+    await test('automatic scope follows the selection while all scope and A4 handout keep every retained page; invalid naming surfaces export pane', async () => {
       await page.locator('#pages .page-select').first().check(); const expected = (await stored()).pages;
+      assert.equal(await page.locator('#export-target').inputValue(), 'auto');
       const [zip] = await Promise.all([page.waitForEvent('download'), page.locator('#export-zip').click()]);
-      assert.equal(zip.suggestedFilename(), '模式识别-2026-11-04-08-00-00-slides.zip');
+      assert.equal(zip.suggestedFilename(), '模式识别-2026-11-04-08-00-00-selected-slides.zip');
       const zipPath = path.join(output, zip.suggestedFilename()); await zip.saveAs(zipPath);
-      const entries = zipEntries(fs.readFileSync(zipPath)); assert.equal(entries.length, expected.length);
+      assert.equal(zipEntries(fs.readFileSync(zipPath)).length, 1, 'auto scope exports only the checked page');
+      await page.locator('#export-target').selectOption('all');
+      const [allZip] = await Promise.all([page.waitForEvent('download'), page.locator('#export-zip').click()]);
+      assert.equal(allZip.suggestedFilename(), '模式识别-2026-11-04-08-00-00-slides.zip');
+      const allPath = path.join(output, allZip.suggestedFilename()); await allZip.saveAs(allPath);
+      const entries = zipEntries(fs.readFileSync(allPath)); assert.equal(entries.length, expected.length);
       entries.forEach((entry, index) => {
         assert.match(entry.name, new RegExp('^' + String(index + 1).padStart(3, '0') + '-'));
         assert.deepEqual(entry.bytes, Buffer.from(expected[index].data.split(',')[1], 'base64'));
@@ -734,9 +782,9 @@ function zipEntries(bytes) {
         const controls = [card, card.querySelector('.page-select'), card.querySelector('.slide-time'), card.querySelector('.learning-toggle'),
           [...card.querySelectorAll('button')].find(button => button.textContent.trim() === '删除')].map(node => {
           const r = rect(node), points = [[r.x + 3, r.y + 3], [r.right - 3, r.y + 3], [r.x + 3, r.bottom - 3], [r.right - 3, r.bottom - 3], [r.x + r.width / 2, r.y + r.height / 2]];
-          return {name: node.className || node.tagName, rect: r, clips: clips(node), hits: points.map(([x, y]) => {
-            const target = document.elementFromPoint(x, y); return target === node || node.contains(target);
-          })};
+          const targets = points.map(([x, y]) => document.elementFromPoint(x, y));
+          return {name: node.className || node.tagName, rect: r, clips: clips(node), hitTargets: targets.map(target => target ? `${target.tagName}#${target.id}.${target.className}` : null),
+            hits: targets.map(target => !!target && (target === node || node.contains(target)))};
         });
         const thumbs = [...sheet.querySelectorAll('img')].map(img => {
           const r = img.getBoundingClientRect(); return {id: img.closest('article').dataset.pageId, loaded: !!img.getAttribute('src'), allowed: r.bottom >= bounds.y - 200 && r.y <= bounds.bottom + 200};
@@ -770,7 +818,7 @@ function zipEntries(bytes) {
         for (const control of observation.reached.controls) {
           for (const clip of control.clips) assert((!clip.clipX || (control.rect.x >= clip.x - 0.5 && control.rect.right <= clip.right + 0.5)) &&
             (!clip.clipY || (control.rect.y >= clip.y - 0.5 && control.rect.bottom <= clip.bottom + 0.5)), `${control.name} is not fully reachable inside ${clip.name}`);
-          assert(control.hits.every(Boolean), `${control.name} corners and center are hit-testable`);
+          assert(control.hits.every(Boolean), `${control.name} corners and center are hit-testable ${JSON.stringify(control.hitTargets)}`);
           assert(control.rect.bottom <= observation.reached.actionRow.y, 'gallery controls remain above the shared action row');
         }
         assert(observation.reached.pages.clientHeight >= observation.reached.controls[0].rect.height, 'finite lazy root can display a complete card and its controls');
@@ -930,7 +978,7 @@ function zipEntries(bytes) {
         });
         fs.writeFileSync(path.join(output, 'geometry-progress.json'), JSON.stringify([...geometry, measured], null, 2));
         assert(measured.documentWidth <= width && measured.documentHeight <= height, JSON.stringify(measured));
-        assert(measured.tools.width >= 260 && measured.tools.width <= 280, 'inspector has readable width'); assert(measured.video.right < measured.results.x, 'video is beside the review pane');
+        assert(measured.tools.width >= 430 && measured.tools.width <= 540, 'capture pane has readable width'); assert(measured.video.right < measured.results.x, 'video is beside the review pane');
         assert(measured.pages.bottom <= height && measured.pages.height > 250 && measured.scrollHeight > measured.scrollClient);
         measured.actions.forEach(action => assert(action.x >= 0 && action.y >= 0 && action.right <= width && action.bottom <= height));
         await page.locator('#pages').evaluate(sheet => { sheet.scrollTop = sheet.scrollHeight; });

@@ -16,180 +16,184 @@
         <h1>课程 PPT 截取</h1>
         <span class="version">3.3.0</span>
       </div>
-      <p id="current-lesson" class="current-lesson">当前整理 · 尚未选择课次</p>
+      <div class="lesson-bar">
+        <label class="lesson-picker" for="lesson-select">
+          <span>当前课次</span>
+          <select id="lesson-select"><option value="">尚未保存课次</option></select>
+        </label>
+        <button id="library-manage" class="button-quiet header-manage" type="button" title="管理本机课次">管理</button>
+        <p id="current-lesson" class="current-lesson">当前整理 · 尚未选择课次</p>
+        <button id="resume-load" class="source-load" type="button" hidden>加载本节原视频</button>
+      </div>
       <div class="header-tools">
-        <button id="check-updates" class="button-quiet" type="button">检查更新</button>
-        <button id="terms-open" class="button-quiet" type="button">使用约定</button>
-        <button id="theme-toggle" class="theme-toggle" type="button" role="switch" aria-checked="false" aria-label="深色模式" title="切换深色模式">
-          <svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
-          <span class="theme-track" aria-hidden="true"><span></span></span>
-          <svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></svg>
-        </button>
+        <div class="header-menu-wrap">
+          <button id="more-menu-toggle" class="icon-button menu-toggle" type="button" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="header-menu" title="更多操作">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+          </button>
+          <div id="header-menu" class="header-menu" role="menu" aria-label="更多操作" hidden>
+            <button id="check-updates" class="menu-item" type="button" role="menuitem">检查更新</button>
+            <button id="terms-open" class="menu-item" type="button" role="menuitem">使用约定</button>
+            <div class="menu-divider" role="separator"></div>
+            <button id="theme-toggle" class="menu-item theme-toggle" type="button" role="switch" aria-checked="false" aria-label="深色模式" title="切换深色模式">
+              <span>深色模式</span>
+              <span class="theme-track" aria-hidden="true"><span></span></span>
+            </button>
+          </div>
+        </div>
       </div>
     </header>
 
     <div class="editor-layout">
       <aside id="workspace-tools" class="workspace-tools" aria-label="视频与设置">
-        <div class="library-tools">
-          <label class="field-stack" for="lesson-select"><span>本机课次</span><select id="lesson-select"><option value="">尚未保存课次</option></select></label>
-          <button id="library-manage" class="button-quiet" type="button">管理本机课次</button>
-          <button id="resume-load" class="source-load" type="button" hidden>加载本节原视频</button>
+        <div class="step-heading">
+          <span class="step-badge" aria-hidden="true">1</span>
+          <div class="step-copy">
+            <h2>选视频</h2>
+            <p>选择来源，确认画面，然后开始提取</p>
+          </div>
         </div>
-        <div class="setting-tabs" role="tablist" aria-label="工作台设置">
-          <button id="tab-source" type="button" role="tab" aria-selected="true" aria-controls="panel-source">视频</button>
-          <button id="tab-extraction" type="button" role="tab" aria-selected="false" aria-controls="panel-extraction" tabindex="-1">提取</button>
-          <button id="tab-export" type="button" role="tab" aria-selected="false" aria-controls="panel-export" tabindex="-1">导出</button>
-          <span id="tab-marker" aria-hidden="true"></span>
-        </div>
-        <section id="panel-source" class="setting-panel" role="tabpanel" aria-labelledby="tab-source" tabindex="0">
-          <div class="section-heading">
-            <h2>视频来源</h2>
-            <button id="discover" class="button-quiet" type="button">刷新列表</button>
+        <div class="settings-zone">
+          <div class="setting-tabs" role="tablist" aria-label="工作台设置">
+            <button id="tab-source" type="button" role="tab" aria-selected="true" aria-controls="panel-source">视频来源</button>
+            <button id="tab-extraction" type="button" role="tab" aria-selected="false" aria-controls="panel-extraction" tabindex="-1">提取参数</button>
+            <button id="tab-export" type="button" role="tab" aria-selected="false" aria-controls="panel-export" tabindex="-1">命名与版式</button>
+            <span id="tab-marker" aria-hidden="true"></span>
           </div>
-          <label class="field-stack" for="course">
-            <span>来源标签页</span>
-            <select id="course"></select>
-          </label>
-          <button id="source-authorize" class="button-quiet" type="button" disabled>授权来源页</button>
-          <label class="field-stack" for="sources">
-            <span>已发现视频</span>
-            <select id="sources"><option value="">等待发现视频</option></select>
-          </label>
-          <div class="selected-source" aria-live="polite">
-            <p id="selected-source-name"></p>
-            <p id="source-track-hint" class="note"></p>
-          </div>
-          <div class="preflight-tools">
-            <label class="check"><input id="source-show-all" type="checkbox"><span>显示无效地址</span></label>
-            <button id="preflight-authorize" class="button-quiet" type="button" disabled>重新检测</button>
-          </div>
-          <p id="preflight-status" class="note" role="status" aria-live="polite"></p>
-          <button id="load" class="source-load" type="button" disabled>加载视频</button>
-          <p id="source-status" class="status-line">点扩展图标自动找视频，或直接导入本地视频。</p>
-          <label class="field-stack local-file">
-            <span>本地视频</span>
-            <input id="file" type="file" accept="video/*,.mp4,.m4v,.webm,.mov">
-          </label>
-          <label class="check video-option" title="支持的 MP4 可跳过音轨，重新加载视频后生效"><input id="video-only" type="checkbox" checked><span>仅使用视频轨</span></label>
-          <div class="secondary-tools">
-            <details class="drawer">
-              <summary>手动视频地址</summary>
-              <div class="drawer-body bar">
-                <input id="url" type="url" placeholder="粘贴视频直链或 m3u8 地址" aria-label="视频地址">
-                <button id="load-url" type="button">加载地址</button>
-              </div>
-            </details>
-            <details id="share-panel" class="drawer">
-              <summary>实时共享画面</summary>
-              <div class="drawer-body bar">
-                <button id="share" type="button">选择共享画面</button>
-                <button id="end" type="button" disabled>停止共享并保留截图</button>
-                <label class="field-inline">
-                  <span>画面稳定</span>
-                  <span class="input-suffix">
-                    <input id="stable" type="number" min="0.5" max="10" step="0.5" value="1.5">
-                    <span>秒后记为新页</span>
-                  </span>
-                </label>
-              </div>
-            </details>
-          </div>
-        </section>
-
-        <section id="panel-extraction" class="setting-panel" role="tabpanel" aria-labelledby="tab-extraction" tabindex="0" hidden>
-          <h2>提取设置</h2>
-          <label class="field-stack">
-            <span>采样模式</span>
-            <select id="mode">
-              <option value="2" selected>均衡 · 每 2 秒</option>
-              <option value="0.5">细查 · 每 0.5 秒</option>
-              <option value="8">快速 · 每 8 秒</option>
-            </select>
-          </label>
-          <label class="field-inline spaced-field">
-            <span>新页差异</span>
-            <span class="input-suffix">
-              <input id="diff" type="number" value="1.2" min="0.2" max="10" step="0.1">
-              <span>%</span>
-            </span>
-          </label>
-          <label class="check">
-            <input id="dedupe" type="checkbox" checked>
-            <span>去除重复页</span>
-          </label>
-          <label class="check">
-            <input id="smart-scan" type="checkbox" checked>
-            <span>智能防漏扫（较慢，优先质量）</span>
-          </label>
-          <label class="field-stack spaced-field">
-            <span>每节页数上限</span>
-            <input id="page-limit" type="number" min="100" max="20000" step="1" value="5000" aria-describedby="page-limit-note">
-          </label>
-          <p id="page-limit-note" class="note">100–20000 页；达上限或空间不足时暂停并保留进度</p>
-          <details class="drawer secondary-tools">
-            <summary>采样与漏页</summary>
-            <div class="drawer-body"><p class="note">粗采样可能漏过短暂翻页，可针对时间段细查；动画过渡帧可在“清理相似页”中逐对确认。智能防漏扫改为每 0.25 秒连续判断，忽略时间水印、鼠标轨迹和短动画，并跳过常见桌面/编辑器窗口；扫描更慢，内嵌循环视频仍可能产生多余页。</p></div>
-          </details>
-          <div class="bar">
-            <button id="ignore-select" type="button" aria-pressed="false" disabled>框选忽略区</button>
-            <button id="ignore-clear" type="button" disabled>清除忽略区</button>
-          </div>
-          <p id="ignore-status" class="note" aria-live="polite">未设置忽略区（只影响翻页和相似页判断）</p>
-        </section>
-
-        <section id="panel-export" class="setting-panel" role="tabpanel" aria-labelledby="tab-export" tabindex="0" hidden>
-          <h2>导出命名</h2>
-          <div class="meta-grid">
-            <label class="field-stack">
-              <span>课程名称</span>
-              <input id="course-name" type="text" maxlength="120" placeholder="自动读取，可手动修改">
-            </label>
-            <label class="field-stack">
-              <span>上课日期</span>
-              <input id="course-date" type="date">
-            </label>
-            <label class="field-stack">
-              <span>开始时间</span>
-              <input id="course-start" type="time" step="1">
-            </label>
-          </div>
-          <label class="field-stack spaced-field">
-            <span>PDF 版式</span>
-            <select id="pdf-layout">
-              <option value="single" selected>原始页面 · 每页一张</option>
-              <option value="handout">笔记讲义 · A4 每页两张</option>
-            </select>
-          </label>
-          <label class="check"><input id="pdf-timestamps" type="checkbox"><span>标注视频时间</span></label>
-          <label class="check"><input id="pdf-bookmarks" type="checkbox"><span>生成页码书签</span></label>
-          <details class="drawer secondary-tools">
-            <summary>导出范围与版式说明</summary>
-            <div class="drawer-body">
-              <p class="note">本节导出当前保留页，勾选后仅导出所选页；整课自动跳过空课次并提示未完成课次。</p>
-              <p class="note pane-note">合并 PDF 含三级书签；分课包每节一个 PDF；讲义为 A4 每页两张带横线，每节另起一页；图片包保留原图 JPEG。</p>
+          <section id="panel-source" class="setting-panel" role="tabpanel" aria-labelledby="tab-source" tabindex="0">
+            <div class="source-fields">
+              <label class="field-stack" for="course">
+                <span>来源标签页</span>
+                <select id="course"></select>
+              </label>
+              <label class="field-stack" for="sources">
+                <span>已发现视频</span>
+                <select id="sources"><option value="">等待发现视频</option></select>
+              </label>
             </div>
-          </details>
-        </section>
-      </aside>
+            <div class="selected-source" aria-live="polite">
+              <p id="selected-source-name"></p>
+              <p id="source-track-hint" class="note"></p>
+            </div>
+            <div class="source-cta">
+              <button id="load" class="source-load" type="button" disabled>加载视频</button>
+              <button id="discover" class="button-quiet" type="button">刷新列表</button>
+              <p id="source-status" class="status-line">点扩展图标自动找视频，或直接导入本地视频。</p>
+            </div>
+            <label class="field-stack local-file">
+              <span>本地视频</span>
+              <input id="file" type="file" accept="video/*,.mp4,.m4v,.webm,.mov">
+            </label>
+            <details id="advanced-import" class="drawer advanced-import">
+              <summary>更多导入方式与检测</summary>
+              <div class="drawer-body">
+                <label class="check video-option" title="支持的 MP4 可跳过音轨，重新加载视频后生效"><input id="video-only" type="checkbox" checked><span>仅使用视频轨</span></label>
+                <div class="bar">
+                  <button id="source-authorize" class="button-quiet" type="button" disabled>授权来源页</button>
+                  <button id="preflight-authorize" class="button-quiet" type="button" disabled>重新检测</button>
+                </div>
+                <label class="check"><input id="source-show-all" type="checkbox"><span>显示无效地址</span></label>
+                <p id="preflight-status" class="note" role="status" aria-live="polite"></p>
+                <details class="drawer">
+                  <summary>手动视频地址</summary>
+                  <div class="drawer-body bar">
+                    <input id="url" type="url" placeholder="粘贴视频直链或 m3u8 地址" aria-label="视频地址">
+                    <button id="load-url" type="button">加载地址</button>
+                  </div>
+                </details>
+                <details id="share-panel" class="drawer">
+                  <summary>实时共享画面</summary>
+                  <div class="drawer-body bar">
+                    <button id="share" type="button">选择共享画面</button>
+                    <button id="end" type="button" disabled>停止共享并保留截图</button>
+                    <label class="field-inline">
+                      <span>画面稳定</span>
+                      <span class="input-suffix">
+                        <input id="stable" type="number" min="0.5" max="10" step="0.5" value="1.5">
+                        <span>秒后记为新页</span>
+                      </span>
+                    </label>
+                  </div>
+                </details>
+              </div>
+            </details>
+          </section>
 
-      <main class="workspace-sheet">
-      <details id="batch-panel" class="drawer">
-        <summary><span>批量课次</span><span id="batch-count">未读取</span></summary>
-        <div class="drawer-body">
-          <p id="batch-course-context" class="scope-context">批量列表课程 · 尚未读取</p>
-          <div class="bar batch-actions">
-            <button id="batch-discover" type="button">读取课程课次</button>
-            <button id="batch-retry" type="button" disabled>重试失败课次</button>
-            <button id="batch-select" type="button" disabled>全选</button>
-            <button id="batch-start" type="button" disabled>开始批量提取</button>
-            <button id="batch-course-zip" type="button" disabled>分课 PDF 包</button>
-            <button id="batch-course-pdf" type="button" disabled>合并整课 PDF</button>
-            <button id="batch-course-report" type="button" disabled>课程完整性报告</button>
-          </div>
-          <div id="batch-jobs" class="batch-jobs" role="list"></div>
-          <p id="batch-status" class="note" aria-live="polite">在思源课程列表页点“读取课程课次”加载全部课次。</p>
+          <section id="panel-extraction" class="setting-panel" role="tabpanel" aria-labelledby="tab-extraction" tabindex="0" hidden>
+            <h2>提取设置</h2>
+            <label class="field-stack">
+              <span>采样模式</span>
+              <select id="mode">
+                <option value="2" selected>均衡 · 每 2 秒</option>
+                <option value="0.5">细查 · 每 0.5 秒</option>
+                <option value="8">快速 · 每 8 秒</option>
+              </select>
+            </label>
+            <label class="field-inline spaced-field">
+              <span>新页差异</span>
+              <span class="input-suffix">
+                <input id="diff" type="number" value="1.2" min="0.2" max="10" step="0.1">
+                <span>%</span>
+              </span>
+            </label>
+            <label class="check">
+              <input id="dedupe" type="checkbox" checked>
+              <span>去除重复页</span>
+            </label>
+            <label class="check">
+              <input id="smart-scan" type="checkbox" checked>
+              <span>智能防漏扫（较慢，优先质量）</span>
+            </label>
+            <label class="field-stack spaced-field">
+              <span>每节页数上限</span>
+              <input id="page-limit" type="number" min="100" max="20000" step="1" value="5000" aria-describedby="page-limit-note">
+            </label>
+            <p id="page-limit-note" class="note">100–20000 页；达上限或空间不足时暂停并保留进度</p>
+            <details class="drawer secondary-tools">
+              <summary>采样与漏页</summary>
+              <div class="drawer-body"><p class="note">粗采样可能漏过短暂翻页，可针对时间段细查；动画过渡帧可在“清理相似页”中逐对确认。智能防漏扫改为每 0.25 秒连续判断，忽略时间水印、鼠标轨迹和短动画，并跳过常见桌面/编辑器窗口；扫描更慢，内嵌循环视频仍可能产生多余页。</p></div>
+            </details>
+            <div class="bar">
+              <button id="ignore-select" type="button" aria-pressed="false" disabled>框选忽略区</button>
+              <button id="ignore-clear" type="button" disabled>清除忽略区</button>
+            </div>
+            <p id="ignore-status" class="note" aria-live="polite">未设置忽略区（只影响翻页和相似页判断）</p>
+          </section>
+
+          <section id="panel-export" class="setting-panel" role="tabpanel" aria-labelledby="tab-export" tabindex="0" hidden>
+            <h2>导出命名与版式</h2>
+            <div class="meta-grid">
+              <label class="field-stack">
+                <span>课程名称</span>
+                <input id="course-name" type="text" maxlength="120" placeholder="自动读取，可手动修改">
+              </label>
+              <label class="field-stack">
+                <span>上课日期</span>
+                <input id="course-date" type="date">
+              </label>
+              <label class="field-stack">
+                <span>开始时间</span>
+                <input id="course-start" type="time" step="1">
+              </label>
+            </div>
+            <label class="field-stack spaced-field">
+              <span>PDF 版式</span>
+              <select id="pdf-layout">
+                <option value="single" selected>原始页面 · 每页一张</option>
+                <option value="handout">笔记讲义 · A4 每页两张</option>
+              </select>
+            </label>
+            <label class="check"><input id="pdf-timestamps" type="checkbox"><span>标注视频时间</span></label>
+            <label class="check"><input id="pdf-bookmarks" type="checkbox"><span>生成页码书签</span></label>
+            <details class="drawer secondary-tools">
+              <summary>导出范围与版式说明</summary>
+              <div class="drawer-body">
+                <p class="note">本节导出当前保留页，勾选后仅导出所选页；整课自动跳过空课次并提示未完成课次。</p>
+                <p class="note pane-note">合并 PDF 含三级书签；分课包每节一个 PDF；讲义为 A4 每页两张带横线，每节另起一页；图片包保留原图 JPEG。</p>
+              </div>
+            </details>
+          </section>
         </div>
-      </details>
+
         <section id="panel-capture" aria-label="视频预览与提取">
           <div class="video-heading">
             <h2>确认画面</h2>
@@ -202,7 +206,7 @@
               <canvas id="overlay" tabindex="0" aria-label="框选截取范围或忽略区；方向键移动，Shift 加方向键调整大小，Enter 确认，Escape 取消"></canvas>
               <div id="preview-empty">
                 <p class="preview-empty-title">加载视频后这里显示预览</p>
-                <p>在左侧选视频或导入本地文件</p>
+                <p>选择来源或导入本地文件</p>
               </div>
             </div>
           </div>
@@ -212,20 +216,23 @@
               <button id="full" class="button-quiet" type="button" disabled>使用完整画面</button>
               <button id="shot" type="button" disabled>保存当前页</button>
             </div>
-            <div class="capture-maintenance" role="group" aria-label="重扫、裁剪复用与视频缓存">
-              <div class="bar">
-                <button id="restart-scan" class="button-quiet" type="button" disabled hidden>从头重扫</button>
-                <button id="crop-reuse" class="button-quiet" type="button" disabled title="将本节裁剪用于本课其他 0 路课次">复用裁剪到其他 0 路</button>
-                <button id="release-cache" class="button-quiet" type="button" disabled title="卸载当前视频，保留截图和命名信息">释放视频缓存</button>
+            <details class="drawer capture-advanced">
+              <summary>提取维护</summary>
+              <div class="capture-maintenance" role="group" aria-label="重扫、裁剪复用与视频缓存">
+                <div class="bar">
+                  <button id="restart-scan" class="button-quiet" type="button" disabled hidden>从头重扫</button>
+                  <button id="crop-reuse" class="button-quiet" type="button" disabled title="将本节裁剪用于本课其他 0 路课次">复用裁剪到其他 0 路</button>
+                  <button id="release-cache" class="button-quiet" type="button" disabled title="卸载当前视频，保留截图和命名信息">释放视频缓存</button>
+                </div>
               </div>
-            </div>
+            </details>
           </div>
           <div class="capture-feedback">
             <progress id="progress" max="1" value="0" aria-label="提取进度"></progress>
             <p id="status" class="status-line" role="status" aria-live="polite">尚未加载视频</p>
             <p id="resume-status" class="note"></p>
           </div>
-          <details id="suspects-panel" class="drawer">
+          <details id="suspects-panel" class="drawer" hidden>
             <summary id="suspects-count">待复核时间段 · 0</summary>
             <div class="drawer-body">
               <p class="note">加载原视频后可回看或单独细查以下过渡时段。</p>
@@ -234,58 +241,107 @@
           </details>
         </section>
 
+        <details id="batch-panel" class="drawer batch-panel" hidden>
+          <summary><span>批量处理课次</span><span id="batch-count">未读取</span></summary>
+          <div class="drawer-body">
+            <p id="batch-course-context" class="scope-context">批量列表课程 · 尚未读取</p>
+            <div class="bar batch-actions">
+              <button id="batch-discover" type="button">读取课程课次</button>
+              <button id="batch-retry" type="button" disabled>重试失败课次</button>
+              <button id="batch-select" type="button" disabled>全选</button>
+              <button id="batch-start" type="button" disabled>开始批量提取</button>
+              <button id="batch-course-zip" type="button" disabled>分课 PDF 包</button>
+              <button id="batch-course-pdf" type="button" disabled>合并整课 PDF</button>
+              <button id="batch-course-report" type="button" disabled>课程完整性报告</button>
+            </div>
+            <div id="batch-jobs" class="batch-jobs" role="list"></div>
+            <p id="batch-status" class="note" aria-live="polite">在思源课程列表页点“读取课程课次”加载全部课次。</p>
+          </div>
+        </details>
+      </aside>
+
+      <main class="workspace-sheet">
         <section id="results" aria-label="幻灯片校对">
           <div class="results-heading">
-            <h2>整理与导出</h2>
-            <span id="count">共 0 页</span>
+            <div class="step-heading compact">
+              <span class="step-badge" aria-hidden="true">2</span>
+              <h2>看页面</h2>
+            </div>
+            <span id="count" class="count-pill">共 0 页</span>
             <button id="clear" class="button-quiet button-danger" type="button" disabled>清空截图</button>
           </div>
+          <div class="organize-tools">
+            <div class="review-tools" role="group" aria-label="页面选择与编辑">
+              <label class="select-all"><input id="select-all" type="checkbox" disabled><span>全选</span></label>
+              <span id="selected-count" aria-live="polite">已选 0 页</span>
+              <button id="clear-selection" class="button-quiet" type="button" disabled>取消选择</button>
+              <span class="tool-spacer"></span>
+              <button id="delete-selected" class="button-quiet button-danger" type="button" disabled>删除</button>
+              <button id="undo" type="button" disabled>撤销</button>
+            </div>
+            <details id="organize-tools" class="drawer">
+              <summary>学习版整理与高级页面操作</summary>
+              <div class="drawer-body">
+                <div class="learning-tools" role="group" aria-label="学习整理">
+                  <label>显示 <select id="learning-view"><option value="all">全部页</option><option value="kept">保留页</option><option value="excluded">已排除页</option></select></label>
+                  <label>本节复核 <select id="knowledge-review" disabled><option value="unreviewed">未复核</option><option value="has-content">有独立内容</option><option value="no-content">无独立内容（跳过）</option></select></label>
+                </div>
+                <div class="advanced-page-actions" role="group" aria-label="高级页面操作">
+                  <button id="learning-exclude" type="button" disabled>排除所选</button>
+                  <button id="learning-restore" type="button" disabled>恢复所选</button>
+                  <button id="learning-suggest" type="button" disabled>整理建议</button>
+                  <button id="clean-similar" class="button-quiet" type="button" disabled>清理相似页</button>
+                </div>
+                <p class="note">原始截图始终保留；排除只影响“学习版”导出。</p>
+              </div>
+            </details>
+          </div>
+          <p id="review-notice" class="note" hidden>拖拽调序 · Shift 连选 · 点图放大 · 点时间回看</p>
+          <section id="pages" tabindex="0" aria-label="幻灯片列表" data-empty-hint="先选视频并开始提取&#10;提取后的页面会出现在这里"></section>
           <div class="result-export">
+            <div class="export-heading">
+              <div class="step-heading compact">
+                <span class="step-badge" aria-hidden="true">3</span>
+                <h2>导出</h2>
+              </div>
+              <span id="export-scope" class="scope-label">自动 · 全部保留页 · 0 页</span>
+            </div>
             <div class="export-row">
-              <label class="export-view">导出范围 <select id="export-view"><option value="raw">原始保留页</option><option value="learning">学习版</option></select></label>
-              <span id="export-scope" class="scope-label">本节全部 · 0 页</span>
-              <div class="export-actions" role="group" aria-label="导出本节全部保留页面">
-                <button id="pdf" type="button" disabled>本节 PDF</button>
-                <button id="export-zip" type="button" disabled>本节图片包</button>
+              <label class="export-view export-scope-field">导出范围
+                <select id="export-target">
+                  <option value="auto">自动（优先所选）</option>
+                  <option value="all">全部保留页</option>
+                  <option value="selected">所选页</option>
+                  <option value="learning">学习版</option>
+                </select>
+              </label>
+              <select id="export-view" hidden><option value="raw">原始保留页</option><option value="learning">学习版</option></select>
+              <div class="export-actions" role="group" aria-label="导出当前课次">
+                <button id="pdf" type="button" disabled>导出 PDF</button>
+                <button id="export-zip" type="button" disabled>导出图片包</button>
+                <button id="selected-pdf" type="button" disabled hidden>所选 PDF</button>
+                <button id="selected-zip" type="button" disabled hidden>所选图片包</button>
+                <button id="export-settings" class="button-quiet" type="button">导出设置</button>
               </div>
             </div>
             <p id="filename-preview" class="status-line" aria-live="polite">未填写导出命名</p>
-            <div class="export-row">
-              <p id="export-options-summary" class="note">原始页面 · 每页一张</p>
-              <button id="export-settings" class="button-quiet" type="button">导出设置</button>
-            </div>
-            <div id="course-export-panel" role="group" aria-labelledby="current-course-context">
-              <p id="current-course-context">当前课次所属课程 · 尚未选择</p>
-              <div class="bar">
-                <button id="course-pdf" type="button" disabled>合并整课 PDF</button>
-                <button id="course-zip" type="button" disabled>分课 PDF 包</button>
-                <button id="course-report" type="button" disabled>课程完整性报告</button>
+            <p id="export-options-summary" class="note">原始页面 · 每页一张</p>
+            <details id="course-export-drawer" class="drawer">
+              <summary>整课导出与完整性报告</summary>
+              <div id="course-export-panel" role="group" aria-labelledby="current-course-context">
+                <p id="current-course-context">当前课次所属课程 · 尚未选择</p>
+                <div class="bar">
+                  <button id="course-pdf" type="button" disabled>合并整课 PDF</button>
+                  <button id="course-zip" type="button" disabled>分课 PDF 包</button>
+                  <button id="course-report" type="button" disabled>课程完整性报告</button>
+                </div>
               </div>
-            </div>
+            </details>
           </div>
-          <div class="learning-tools" role="group" aria-label="学习整理">
-            <label>显示 <select id="learning-view"><option value="all">全部页</option><option value="kept">保留页</option><option value="excluded">已排除页</option></select></label>
-            <label>本节复核 <select id="knowledge-review" disabled><option value="unreviewed">未复核</option><option value="has-content">有独立内容</option><option value="no-content">无独立内容（跳过）</option></select></label>
-            <button id="learning-suggest" type="button" disabled>整理建议</button>
-          </div>
-          <div class="review-tools" role="group" aria-label="页面筛选">
-            <button id="learning-exclude" type="button" disabled>排除所选</button>
-            <button id="learning-restore" type="button" disabled>恢复所选</button>
-            <label class="select-all"><input id="select-all" type="checkbox" disabled><span>全选</span></label>
-            <span id="selected-count" aria-live="polite">已选 0 页</span>
-            <button id="clear-selection" class="button-quiet" type="button" disabled>取消</button>
-            <button id="selected-pdf" type="button" disabled>所选 PDF</button>
-            <button id="selected-zip" type="button" disabled>所选图片包</button>
-            <button id="delete-selected" class="button-quiet button-danger" type="button" disabled>删除</button>
-            <button id="undo" type="button" disabled>撤销</button>
-            <button id="clean-similar" class="button-quiet" type="button" disabled>清理相似页</button>
-          </div>
-          <p id="review-notice" class="note" hidden>拖拽调序 · Shift 连选 · 点图放大 · 点时间回看</p>
-          <section id="pages" tabindex="0" aria-label="幻灯片列表" data-empty-hint="加载视频后点“开始快速提取”或“保存当前页”。"></section>
         </section>
       </main>
     </div>
-    <div class="extraction-actions" role="group" aria-label="提取操作">
+    <div class="extraction-actions" role="group" aria-label="提取操作" hidden>
       <button id="run" type="button" disabled>开始快速提取</button>
       <button id="stop" type="button" disabled>停止并保留结果</button>
     </div>

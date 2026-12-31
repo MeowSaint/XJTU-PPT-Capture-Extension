@@ -126,6 +126,9 @@ async function main() {
     const hls = await extract(toolA, origin + '/lesson.m3u8', 'generic-hls');
     assert.notEqual(hls.id, mp4.id);
     await toolA.evaluate(() => { globalThis.fixturePermissionRequest = chrome.permissions.request; chrome.permissions.request = async () => false; });
+    await toolA.locator('#source-authorize').evaluate(node => {
+      for (let panel = node.closest('details'); panel; panel = panel.parentElement?.closest('details')) panel.open = true;
+    });
     await toolA.locator('#source-authorize').click();
     await toolA.waitForFunction(() => document.getElementById('source-status').textContent.includes('未授予'));
     assert.equal(await toolA.evaluate(() => pages.length), 2, 'permission denial preserves screenshots');

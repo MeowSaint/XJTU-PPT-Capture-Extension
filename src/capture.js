@@ -8,13 +8,16 @@ let ignoreRect = null, selectionMode = null, selectionRect = null, dedupeContext
 let draggedPageId = null, reviewBusy = false, exportBusy = false, pageWrites = 0, undoState = null;
 let selectedPages = new Set(), selectionAnchor = null, previewPageId = null, previewReturn = null, loadedIdentity = null;
 let similarReview = null, learningSuggestion = null;
-let exportView = 'raw', exportViewSave = Promise.resolve();
+let exportView = 'raw', exportTarget = 'auto', exportViewSave = Promise.resolve();
 function visiblePages() {
   const view = $('learning-view').value;
   return pages.filter(page => view === 'all' || (page.learningExcluded === true) === (view === 'excluded'));
 }
 function learningRange(list, lesson = activeLesson, reviewPages = pages, view = exportView) {
   return PPTLibrary.learningPages(list, {view, knowledgeReview: PPTLibrary.knowledgeState(lesson, reviewPages)});
+}
+function effectiveExportScope() {
+  return exportTarget === 'auto' ? (selectedPages.size ? 'selected' : 'all') : exportTarget;
 }
 let batchJobs = [], batchPage = '', batchRunning = false, batchStopRequested = false, activeBatchJob = null, batchDiscoverySerial = 0;
 let batchDiscovery = null;
@@ -39,6 +42,7 @@ const dbReady = PPTPageStore.open({blocked: () => status('请先关掉其他已�
   mediaRecovery = {omitAudio: recovery?.omitAudio !== false}; $('video-only').checked = mediaRecovery.omitAudio;
   applyPDFOptions(pdf); savedPDFOptions = pdfOptions();
   exportView = view === 'learning' ? 'learning' : 'raw'; $('export-view').value = exportView;
+  exportTarget = exportView === 'learning' ? 'learning' : 'auto'; $('export-target').value = exportTarget;
   await PPTPageStore.prune(db);
   const saved = await PPTLibrary.restore(db);
   allPages = saved.pages; lessonPageCounts = pageCounts(allPages); lessons = saved.lessons; savedBatches = saved.batches;
@@ -185,7 +189,9 @@ function renderLibrary() {
     dismiss.disabled = busy(); dismiss.onclick = () => dismissSuspect(range);
     row.append(seek, scan, dismiss); list.append(row);
   }
-  $('suspects-count').textContent = `待复核时间段 · ${activeLesson?.suspects?.length || 0}`;
+  const suspectCount = activeLesson?.suspects?.length || 0;
+  $('suspects-count').textContent = `待复核时间段 · ${suspectCount}`;
+  $('suspects-panel').hidden = !suspectCount;
   syncWorkspace();
 }
 async function dismissSuspect(range) {
@@ -320,9 +326,15 @@ function syncWorkspace() {
   $('preview-empty').hidden = sourceReady || !!stream;
   document.body.classList.toggle('has-pages', pages.length > 0);
   $('current-lesson').textContent = '当前整理 · ' + (activeLesson ? lessonLabel({course: namingInfo(), source: activeLesson.source}) : '尚未选择课次');
-  $('export-scope').textContent = `${exportView === 'learning' ? '学习版' : '原始全部'} · ${learningRange(pages).length} / ${pages.length} 页`;
+  const exportScope = effectiveExportScope();
+  const scopePages = exportScope === 'selected' ? pages.filter(page => selectedPages.has(page.id)) : pages;
+  const scopeLabel = exportScope === 'learning' ? '学习版'
+    : exportScope === 'selected' ? (exportTarget === 'auto' ? '自动 · 所选页' : '所选页')
+      : (exportTarget === 'auto' ? '自动 · 全部保留页' : '原始全部');
+  $('export-scope').textContent = `${scopeLabel} · ${learningRange(scopePages).length} / ${pages.length} 页`;
   $('current-course-context').textContent = '当前课次所属课程 · ' + lessonLabel({course: activeLesson ? namingInfo() : sourceCoursePage === coursePage ? sourceCourse : namingInfo()});
   $('batch-course-context').textContent = '批量列表课程 · ' + (batchJobs[0]?.course?.name || (batchPage ? '未命名课程' : '尚未读取'));
+  $('batch-panel').hidden = !(batchJobs.length || batchRunning || batchDiscovery || PPTCore.isCoursePage(coursePage));
   const selectedJobs = batchJobs.filter(job => PPTBatch.automatic(job) && job.selected && job.state !== 'done').length;
   const manualJobs = batchJobs.filter(job => job.requiresCrop && !PPTBatch.automatic(job) && job.state !== 'done').length;
   $('batch-count').textContent = batchJobs.length ? `共 ${batchJobs.length} 节 · 已选自动 ${selectedJobs} 节${manualJobs ? ` · 待框选 ${manualJobs} 节` : ''} · ${discoverySummary(batchJobs, savedBatches.find(item => item.page === batchPage)?.discovery)}` : '未读取';
@@ -544,12 +556,34 @@ $('learning-view').onchange = () => {
 $('export-view').onchange = () => {
   if (busy()) { $('export-view').value = exportView; return; }
   const previous = exportView, next = $('export-view').value === 'learning' ? 'learning' : 'raw';
+  exportTarget = next === 'learning' ? 'learning' : 'auto'; $('export-target').value = exportTarget;
   exportView = next; controls();
   exportViewSave = exportViewSave.catch(() => {}).then(async () => {
     await dbReady;
     const tx = db.transaction('settings', 'readwrite'); tx.objectStore('settings').put(next, 'exportView');
     await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = tx.onabort = () => reject(tx.error || Error('导出范围保存失败')); });
-  }).catch(error => { if (exportView === next) { exportView = previous; $('export-view').value = previous; controls(); } status(error.message); });
+  }).catch(error => { if (exportView === next) { exportView = previous; $('export-view').value = previous; exportTarget = previous === 'learning' ? 'learning' : 'auto'; $('export-target').value = exportTarget; controls(); } status(error.message); });
+};
+$('export-target').onchange = () => {
+  if (busy()) { $('export-target').value = exportTarget; return; }
+  const nextTarget = ['auto', 'all', 'selected', 'learning'].includes($('export-target').value) ? $('export-target').value : 'auto';
+  exportTarget = nextTarget; $('export-target').value = exportTarget;
+  const previous = exportView, nextView = exportTarget === 'learning' ? 'learning' : 'raw';
+  if (nextView !== exportView) {
+    exportView = nextView; $('export-view').value = nextView;
+    exportViewSave = exportViewSave.catch(() => {}).then(async () => {
+      await dbReady;
+      const tx = db.transaction('settings', 'readwrite'); tx.objectStore('settings').put(nextView, 'exportView');
+      await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = tx.onabort = () => reject(tx.error || Error('导出范围保存失败')); });
+    }).catch(error => {
+      if (exportView === nextView) {
+        exportView = previous; $('export-view').value = previous;
+        exportTarget = previous === 'learning' ? 'learning' : 'auto'; $('export-target').value = exportTarget; controls();
+      }
+      status(error.message);
+    });
+  }
+  controls();
 };
 $('knowledge-review').onchange = async () => {
   if (busy() || !activeLesson) return;
@@ -887,7 +921,9 @@ document.addEventListener('keydown', event => {
   if (event.key.toLowerCase() === 'v') { event.preventDefault(); $('lightbox-seek').click(); }
 });
 function controls() {
-  const active = busy(), retained = learningRange(pages), selectedRetained = learningRange(pages.filter(page => selectedPages.has(page.id)));
+  const active = busy(), exportScope = effectiveExportScope();
+  const retained = learningRange(exportScope === 'selected' ? pages.filter(page => selectedPages.has(page.id)) : pages);
+  const selectedRetained = learningRange(pages.filter(page => selectedPages.has(page.id)));
   $('learning-view').disabled = active; $('export-view').disabled = active;
   $('knowledge-review').disabled = active || !activeLesson;
   $('knowledge-review').value = PPTLibrary.knowledgeState(activeLesson, pages);
@@ -924,9 +960,11 @@ function controls() {
   $('batch-course-report').disabled = active || !batchCourseKey();
   document.querySelectorAll('#suspect-ranges button').forEach(button => { button.disabled = active || (!button.classList.contains('suspect-dismiss') && !sourceReady); });
   $('stop').disabled = !task && !realtimeTimer && !batchRunning && !batchDiscovery;
+  document.querySelector('.extraction-actions').hidden = $('run').disabled && $('stop').disabled;
   $('shot').disabled = active || !sourceReady || !ready;
   $('clear').disabled = active || !ready || !pages.length;
   $('pdf').disabled = active || !retained.length; $('export-zip').disabled = active || !retained.length;
+  $('export-target').disabled = active || !ready;
   $('undo').disabled = active || !undoState;
   $('clean-similar').disabled = active || pages.length < 2;
   $('select-all').disabled = active || !visiblePages().length;
@@ -1620,7 +1658,8 @@ function freezeCourse(courseKey, directoryPage, format) {
 async function exportRetained(kind, selected = false) {
   if (busy()) return;
   const reviewPages = structuredClone(pages), lesson = structuredClone(activeLesson), view = exportView;
-  const requested = reviewPages.filter(page => !selected || selectedPages.has(page.id));
+  const scope = selected ? 'selected' : effectiveExportScope();
+  const requested = reviewPages.filter(page => scope !== 'selected' || selectedPages.has(page.id));
   const list = learningRange(requested, lesson, reviewPages, view), name = singleFilename(namingInfo(), lesson?.page);
   if (!list.length) { status('当前导出范围没有保留页。'); return; }
   const options = pdfOptions();
@@ -1634,9 +1673,9 @@ async function exportRetained(kind, selected = false) {
       exportBusy = false; controls(); $(missing).focus();
       throw Error('请先补填课程名称、上课日期和开始时间');
     }
-    const filename = name.replace(/\.pdf$/i, `${selected ? '-selected' : ''}${kind === 'zip' ? '-slides.zip' : '.pdf'}`);
+    const filename = name.replace(/\.pdf$/i, `${scope === 'selected' ? '-selected' : ''}${kind === 'zip' ? '-slides.zip' : '.pdf'}`);
     await downloadPages(list, filename, {...options, kind});
-    status(`已生成${selected ? '所选' : '全部'} ${list.length} 页的${kind === 'zip' ? '图片包' : options.layout === 'handout' ? '笔记讲义 PDF' : 'PDF'}。`);
+    status(`已生成${scope === 'selected' ? '所选' : '全部'} ${list.length} 页的${kind === 'zip' ? '图片包' : options.layout === 'handout' ? '笔记讲义 PDF' : 'PDF'}。`);
   } catch (e) { status('导出失败：' + e.message); }
   finally { exportBusy = false; controls(); }
 }

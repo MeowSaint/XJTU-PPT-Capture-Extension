@@ -155,6 +155,21 @@ async function storedPages() {
 }
 async function openTool() { const page = await context.newPage(); page.setDefaultTimeout(12000); await page.goto(extensionOrigin + '/capture.html'); return page; }
 async function accepted(page) { await page.locator('#terms-agree').check(); await page.locator('#terms-accept').click(); await page.waitForFunction(() => !document.querySelector('.app-shell').inert); }
+async function headerMenu(page) {
+  const menu = page.locator('#header-menu');
+  if (await menu.evaluate(node => node.hidden)) await page.locator('#more-menu-toggle').click();
+  await menu.waitFor({state: 'visible'});
+}
+async function revealManualAddress(page) {
+  if (!await page.locator('#advanced-import').evaluate(node => node.open)) await page.locator('#advanced-import > summary').click();
+  const manual = page.locator('#advanced-import details').filter({hasText: '手动视频地址'});
+  if (!await manual.evaluate(node => node.open)) await manual.locator('> summary').click();
+}
+async function openDetailsFor(page, selector) {
+  await page.locator(selector).evaluate(node => {
+    for (let panel = node.closest('details'); panel; panel = panel.parentElement?.closest('details')) panel.open = true;
+  });
+}
 async function settled(page) {
   await page.waitForFunction(wanted => {
     const options = [...document.querySelector('#sources').options].filter(option => option.value);
@@ -171,7 +186,7 @@ async function screenshots(page, name, dialog) {
       if (!await page.locator('#pages article').count()) { await page.locator('#shot').click(); await page.waitForFunction(() => document.querySelectorAll('#pages article').length === 1 && !busy()); }
     }
     await page.locator('#pages article').first().waitFor();
-    if (name === 'update') { await page.waitForFunction(() => !document.querySelector('#check-updates').disabled); await page.locator('#check-updates').click(); }
+    if (name === 'update') { await page.waitForFunction(() => !document.querySelector('#check-updates').disabled); await headerMenu(page); await page.locator('#check-updates').click(); }
     if (dialog) await page.locator(dialog + '[open]').waitFor();
     await page.evaluate(() => document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, name + ': no horizontal page overflow');
@@ -233,10 +248,10 @@ async function closeTools() { for (const page of context.pages()) if (page.url()
       assert.equal(await page.locator('#sources').inputValue(), '', 'never auto-select a camera');
       assert.equal((await statusOf(page, good)).status, 'valid'); assert.equal((await statusOf(page, good)).group, '预检通过'); assert.equal((await statusOf(page, `${origin}/initial/lecture.m3u8`)).status, 'valid');
       assert.equal((await statusOf(page, unknown)).status, 'unknown'); assert.equal((await statusOf(page, unknown)).group, '待确认 · 可手动加载'); assert.equal(await statusOf(page, `${origin}/initial/login.mp4`), null);
-      await page.locator('#source-show-all').check();
+      await openDetailsFor(page, '#source-show-all'); await page.locator('#source-show-all').check();
       for (const name of ['login.mp4', 'data.mp4']) { const state = await statusOf(page, `${origin}/initial/${name}`); assert.equal(state.status, 'invalid'); assert.equal(state.disabled, true); assert(state.title.length > 0); }
       await page.locator('#source-show-all').uncheck(); await page.locator('#sources').selectOption(unknown); assert.equal(await page.locator('#load').isEnabled(), true, 'unknown retains manual loading');
-      await page.locator('#sources').selectOption(good); const before = requests.length; await page.locator('#preflight-authorize').click();
+      await page.locator('#sources').selectOption(good); const before = requests.length; await openDetailsFor(page, '#preflight-authorize'); await page.locator('#preflight-authorize').click();
       await until(() => requests.length > before, 'retry did not issue a real probe'); await settled(page);
       assert.equal(await page.locator('#sources').inputValue(), good, 'usable manual selection survives preflight results');
       const probes = requests.filter(item => item.path?.startsWith('/initial/') && item.range === 'bytes=0-65535');
@@ -247,13 +262,13 @@ async function closeTools() { for (const page of context.pages()) if (page.url()
       assert.deepEqual(await storedPages(), [retained]);
     });
     await test('real manual MP4 and cross-host HLS decode; preflight preserves HLS segment Referer', async () => {
-      await page.locator('summary').filter({hasText: '手动视频地址'}).click(); await page.locator('#url').fill(`${origin}/initial/video.mp4`); await page.locator('#load-url').click();
+      await revealManualAddress(page); await page.locator('#url').fill(`${origin}/initial/video.mp4`); await page.locator('#load-url').click();
       await page.waitForFunction(() => !document.querySelector('#run').disabled); assert((await page.locator('#video').evaluate(video => video.duration)) > 0);
       assert.equal(await page.locator('#pages article').count(), 0, 'a new MP4 lesson starts with its own empty review list');
       assert.deepEqual(await storedPages(), [retained], 'loading a new lesson preserves the original screenshot exactly');
       await page.locator('#sources').selectOption(`${origin}/initial/lecture.m3u8`); await page.locator('#load').click(); await page.waitForFunction(() => !document.querySelector('#run').disabled);
       assert.equal(await page.locator('#pages article').count(), 0, 'HLS has a separate review list'); assert.deepEqual(await storedPages(), [retained]);
-      const before = requests.length; await page.locator('#preflight-authorize').click();
+      const before = requests.length; await openDetailsFor(page, '#preflight-authorize'); await page.locator('#preflight-authorize').click();
       await until(() => requests.length > before, 'HLS retry did not issue a real probe'); await settled(page);
       const afterPreflight = requests.length;
       await page.locator('#video').evaluate(async video => { video.currentTime = 22.5; await video.play(); });
@@ -263,7 +278,7 @@ async function closeTools() { for (const page of context.pages()) if (page.url()
       retainedPages = await storedPages(); assert.equal(retainedPages.length, 2);
       assert.deepEqual(retainedPages.filter(record => record.id === retained.id), [retained], 'synthetic local captures leave the original lesson unchanged');
       assert.equal(await page.locator('#pages article').count(), 1, 'only the local video lesson is displayed');
-      await page.locator('#release-cache').click(); await page.waitForFunction(() => !document.querySelector('#discover').disabled);
+      await openDetailsFor(page, '#release-cache'); await page.locator('#release-cache').click(); await page.waitForFunction(() => !document.querySelector('#discover').disabled);
     });
     await test('domain permission is requested inside the real click gesture before any probe', async () => {
       await page.evaluate(host => {
@@ -275,7 +290,7 @@ async function closeTools() { for (const page of context.pages()) if (page.url()
       }, `localhost:${server.address().port}`);
       fixturePhase = 'permission'; await course.goto(courseURL('permission')); await page.locator('#discover').click(); await settled(page);
       assert.equal((await statusOf(page, sources('permission')[0])).status, 'permission'); assert.equal(requests.filter(item => item.path.startsWith('/permission/')).length, 0);
-      await page.locator('#preflight-authorize').click();
+      await openDetailsFor(page, '#preflight-authorize'); await page.locator('#preflight-authorize').click();
       await page.waitForFunction(url => [...document.querySelector('#sources').options].some(option => option.value === url && option.dataset.status === 'valid'), sources('permission')[0]);
       await settled(page); assert.equal((await statusOf(page, sources('permission')[0])).status, 'valid');
       const calls = await page.evaluate(() => window.fixturePermission.calls); assert.equal(calls.length, 1); assert.equal(calls[0].active, true); assert.deepEqual(calls[0].origins, [`${alternate}/*`]);
@@ -334,7 +349,7 @@ async function closeTools() { for (const page of context.pages()) if (page.url()
         fixturePhase = 'fresh'; await course.goto(courseURL('fresh')); await page.locator('#discover').click();
         await page.evaluate(() => window.fixtureDiscovery.promise); await settled(page); release('old');
         assert.equal((await statusOf(page, sources('fresh')[0])).status, 'valid');
-        await page.locator('#source-show-all').check(); assert.equal(await page.locator('#sources option').evaluateAll(options => options.some(option => option.value.includes('/old/'))), false);
+        await openDetailsFor(page, '#source-show-all'); await page.locator('#source-show-all').check(); assert.equal(await page.locator('#sources option').evaluateAll(options => options.some(option => option.value.includes('/old/'))), false);
         assert.equal(oldRequests().some(item => item.path === '/old/queued.mp4'), false, 'third old URL never starts after cancellation and release');
         assert.equal(oldRequests().length, started, 'cancelled old queue never starts another request');
         const after = await boundary('fresh discovery and old release');
@@ -360,15 +375,15 @@ async function closeTools() { for (const page of context.pages()) if (page.url()
       assert.equal((await Promise.all(tabs.map(tab => tab.locator('#update-dialog').evaluate(node => node.open)))).filter(Boolean).length, 1, 'second tab never opens a duplicate automatic dialog');
       await page.locator('#update-later').click();
       const cachedBefore = updateRequests.length, reopened = await openTool(); await marker(reopened); assert.equal(updateRequests.length, cachedBefore, 'cached reopen sends no extra GET');
-      await reopened.locator('#check-updates').click(); await reopened.locator('#update-dialog[open]').waitFor(); assert.equal(updateRequests.length, cachedBefore + 1, 'manual check bypasses cache');
+      await headerMenu(reopened); await reopened.locator('#check-updates').click(); await reopened.locator('#update-dialog[open]').waitFor(); assert.equal(updateRequests.length, cachedBefore + 1, 'manual check bypasses cache');
       await closeTools();
     });
     await test('held update results only mark while a real remote load or terms dialog is active', async () => {
       for (const otherDialog of [false, true]) {
         await resetUpdate('available', true); page = await openTool(); await until(() => pending.update.length === 1, 'held automatic update did not start');
-        if (otherDialog) { await page.locator('#terms-open').click(); await page.locator('#terms-dialog[open]').waitFor(); }
+        if (otherDialog) { await headerMenu(page); await page.locator('#terms-open').click(); await page.locator('#terms-dialog[open]').waitFor(); }
         else {
-          holdLoad = true; await page.locator('summary').filter({hasText: '手动视频地址'}).click(); await page.locator('#url').fill(origin + '/slow-load.mp4'); await page.locator('#load-url').click();
+          holdLoad = true; await revealManualAddress(page); await page.locator('#url').fill(origin + '/slow-load.mp4'); await page.locator('#load-url').click();
           await until(() => pending.load.length === 1, 'real slow media load did not start'); assert.equal(await page.locator('#stop').isEnabled(), true);
         }
         holdUpdate = false; release('update'); await marker(page);
@@ -380,12 +395,12 @@ async function closeTools() { for (const page of context.pages()) if (page.url()
     await test('manual update and read-only terms remain usable during a real remote load', async () => {
       await resetUpdate('current'); page = await openTool();
       await page.waitForFunction(() => !document.querySelector('#check-updates').disabled);
-      holdLoad = true; await page.locator('summary').filter({hasText: '手动视频地址'}).click();
+      holdLoad = true; await revealManualAddress(page);
       await page.locator('#url').fill(origin + '/slow-load.mp4'); await page.locator('#load-url').click();
       await until(() => pending.load.length === 1, 'real slow media load did not start');
       assert.equal(await page.locator('#terms-open').isEnabled(), true, 'reading terms must not depend on an extraction task');
       assert.equal(await page.locator('#check-updates').isEnabled(), true, 'manual update must not depend on an extraction task');
-      await page.locator('#terms-open').click(); await page.locator('#terms-dialog[open]').waitFor();
+      await headerMenu(page); await page.locator('#terms-open').click(); await page.locator('#terms-dialog[open]').waitFor();
       assert.equal(await page.locator('#terms-accept').isVisible(), false, 'accepted terms reopen read-only');
       assert.equal(await page.locator('#terms-accepted').isVisible(), true, 'reopened dialog states the recorded consent');
       assert.match(await page.locator('#terms-status').textContent(), /已保存/, 'reopened status line confirms the saved state');
@@ -412,12 +427,12 @@ async function closeTools() { for (const page of context.pages()) if (page.url()
         new MutationObserver(records => { window.termsStatusWrites += records.length; })
           .observe(document.querySelector('#terms-status'), {childList: true, characterData: true, subtree: true});
       });
-      await page.locator('#terms-open').click(); await page.locator('#terms-dialog[open]').waitFor();
+      await headerMenu(page); await page.locator('#terms-open').click(); await page.locator('#terms-dialog[open]').waitFor();
       assert.equal(await page.evaluate(() => window.termsStatusWrites), 0, 'reopening an unchanged status line does not rewrite the live region');
       await page.locator('#terms-decline').click();
       assert.equal(await page.locator('#terms-dialog').evaluate(node => node.open), false, 'the read-only dialog closes again');
       updateMode = 'available'; holdUpdate = true;
-      await page.locator('#check-updates').click(); await until(() => pending.update.length === 1, 'manual update GET did not start');
+      await headerMenu(page); await page.locator('#check-updates').click(); await until(() => pending.update.length === 1, 'manual update GET did not start');
       assert.equal(await page.locator('#check-updates').isDisabled(), true, 'only the duplicate update request is disabled');
       assert.equal(await page.locator('#terms-open').isEnabled(), true);
       holdUpdate = false; release('update'); await page.locator('#update-dialog[open]').waitFor();
@@ -437,16 +452,16 @@ async function closeTools() { for (const page of context.pages()) if (page.url()
       await page.goto(extensionOrigin + '/capture.html');
       await page.waitForFunction(() => !document.querySelector('.app-shell').inert && document.querySelector('#status').textContent.includes('Synthetic storage unavailable'));
       assert.equal(await page.locator('#terms-open').isEnabled(), true);
-      await page.locator('#terms-open').click(); await page.locator('#terms-dialog[open]').waitFor(); await page.locator('#terms-decline').click();
+      await headerMenu(page); await page.locator('#terms-open').click(); await page.locator('#terms-dialog[open]').waitFor(); await page.locator('#terms-decline').click();
       assert.equal(await page.locator('#check-updates').isEnabled(), true);
-      await page.locator('#check-updates').click(); await page.locator('#update-dialog[open]').waitFor();
+      await headerMenu(page); await page.locator('#check-updates').click(); await page.locator('#update-dialog[open]').waitFor();
       assert.match(await page.locator('#update-status').textContent(), /最新/);
       assert.equal(await page.locator('#run').isDisabled(), true, 'capture still requires its database');
       await page.close();
     });
     await test('prerelease ignored; offline automatic check stays quiet and local extraction remains usable', async () => {
       await resetUpdate('prerelease'); page = await openTool(); await page.waitForFunction(() => !document.querySelector('#check-updates').disabled);
-      assert.equal(await page.locator('#update-dialog').evaluate(node => node.open), false); await page.locator('#check-updates').click(); await page.locator('#update-dialog[open]').waitFor();
+      assert.equal(await page.locator('#update-dialog').evaluate(node => node.open), false); await headerMenu(page); await page.locator('#check-updates').click(); await page.locator('#update-dialog[open]').waitFor();
       assert.equal(await page.locator('#update-release').isVisible(), false); assert.match(await page.locator('#update-status').textContent(), /稳定|最新/); await page.close();
       await resetUpdate('offline'); page = await openTool(); await page.waitForFunction(() => !document.querySelector('#check-updates').disabled);
       assert.equal(await page.locator('#update-dialog').evaluate(node => node.open), false); await page.locator('#file').setInputFiles(fixture);

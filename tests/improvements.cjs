@@ -52,6 +52,7 @@ async function test(name, run) { if (process.env.PPT_TEST_FILTER && !new RegExp(
         assert.deepEqual(result.rows.filter(row => row.type === 'dense').map(row => row.ids[0]), result.ids.slice(0, 8));
         assert(result.flags.every(flag => flag === false)); assert.equal(result.review, null);
         assert(!result.rows.some(row => /桌面|公式无效|无知识/.test(row.text)));
+        await p.locator('#organize-tools').evaluate(panel => { panel.open = true; });
         await p.getByRole('button', {name: '对照两页', exact: true}).first().click(); await p.waitForFunction(() => !$('similar-pair').hidden); await p.locator('#similar-cancel').click();
         await p.locator('#learning-suggestions input:not(:disabled)').first().check(); await p.locator('#learning-cancel').click();
         await p.locator('#learning-suggest').click(); await p.waitForFunction(() => $('learning-status').textContent.includes('条线索'));
@@ -536,7 +537,10 @@ async function test(name, run) { if (process.env.PPT_TEST_FILTER && !new RegExp(
     const scratch = process.env.PPT_TEST_OUTPUT || path.join(root, '.test-output', 'v3.1.3'); fs.mkdirSync(scratch, {recursive: true});
     const output = fs.mkdtempSync(path.join(scratch, 'task4-')); console.log('Task4 artifacts: ' + output);
     const idle = () => page.waitForFunction(() => ready && !busy());
+    const openCourseExport = () => page.locator('#course-export-drawer').evaluate(panel => { panel.open = true; });
+    const openExportSettings = () => page.locator('#export-settings').click();
     const download = async (selector, label) => {
+      if (['#course-pdf', '#course-zip', '#course-report'].includes(selector)) await openCourseExport();
       const [file] = await Promise.all([page.waitForEvent('download'), page.locator(selector).click()]);
       const destination = path.join(output, label + path.extname(file.suggestedFilename())); await file.saveAs(destination); await idle();
       return {name: file.suggestedFilename(), bytes: fs.readFileSync(destination)};
@@ -627,7 +631,7 @@ async function test(name, run) { if (process.env.PPT_TEST_FILTER && !new RegExp(
       assert.match(await page.locator('#current-course-context').textContent(), /当前课次所属课程.*Synthetic A/);
       assert.match(await page.locator('#batch-course-context').textContent(), /批量列表课程.*Synthetic B/);
       assert.equal(await page.locator('#export-view').inputValue(), 'raw');
-      assert.equal(await page.locator('#export-scope').textContent(), '原始全部 · 3 / 3 页');
+      assert.equal(await page.locator('#export-scope').textContent(), '自动 · 全部保留页 · 3 / 3 页');
       const all = await download('#pdf', 'default-all'); assert(!all.name.includes('-selected'));
       await inspectPDF(all.bytes, [images[2], images[0], images[1]]);
       await page.locator('#tab-export').click();
@@ -639,26 +643,30 @@ async function test(name, run) { if (process.env.PPT_TEST_FILTER && !new RegExp(
     await test('selected PDF/image ZIP export zero, one and many in displayed order; all-retained ignores selection', async () => {
       const cards = page.locator('#pages article');
       await cards.nth(2).locator('.page-select').check();
-      const one = await download('#selected-pdf', 'selected-one'); assert.match(one.name, /-selected\.pdf$/);
+      const one = await download('#pdf', 'selected-one'); assert.match(one.name, /-selected\.pdf$/);
       await inspectPDF(one.bytes, [images[1]]);
-      const oneZIP = await download('#selected-zip', 'selected-one-images'); assert.match(oneZIP.name, /-selected-slides\.zip$/);
+      const oneZIP = await download('#export-zip', 'selected-one-images'); assert.match(oneZIP.name, /-selected-slides\.zip$/);
       assert.deepEqual(members(oneZIP.bytes).map(x => x.bytes), [Buffer.from(images[1], 'base64')]);
       await cards.nth(0).locator('.page-select').check();
-      const selected = await download('#selected-pdf', 'selected-many'); await inspectPDF(selected.bytes, [images[2], images[1]]);
-      const zip = await download('#selected-zip', 'selected-images'); assert.match(zip.name, /-selected-slides\.zip$/);
+      const selected = await download('#pdf', 'selected-many'); await inspectPDF(selected.bytes, [images[2], images[1]]);
+      const zip = await download('#export-zip', 'selected-images'); assert.match(zip.name, /-selected-slides\.zip$/);
       assert.deepEqual(members(zip.bytes).map(x => x.bytes), [images[2], images[1]].map(x => Buffer.from(x, 'base64')));
+      await page.locator('#export-target').selectOption('all'); await page.evaluate(() => exportViewSave);
       const all = await download('#pdf', 'all-with-selection'); await inspectPDF(all.bytes, [images[2], images[0], images[1]]);
       const allZIP = await download('#export-zip', 'all-images'); assert(!allZIP.name.includes('-selected'));
       assert.deepEqual(members(allZIP.bytes).map(x => x.bytes), [images[2], images[0], images[1]].map(x => Buffer.from(x, 'base64')));
+      await page.locator('#export-target').selectOption('auto'); await page.evaluate(() => exportViewSave);
       await page.locator('#clear-selection').click(); assert(await page.locator('#selected-pdf').isDisabled()); assert(await page.locator('#selected-zip').isDisabled());
+      assert.equal(await page.locator('#pdf').isDisabled(), false); assert.equal(await page.locator('#export-zip').isDisabled(), false);
     });
     await test('PDF preferences persist, normalize old records, and roll back storage failure', async () => {
       await page.locator('#tab-export').click();
+      await openExportSettings();
       await page.locator('#pdf-timestamps').check(); await idle(); await page.locator('#pdf-bookmarks').check(); await idle();
       await page.reload(); await idle();
       assert.deepEqual(await page.evaluate(() => pdfOptions()), {layout: 'single', timestamps: true, bookmarks: true});
       const single = await download('#pdf', 'annotated-single'); await inspectPDF(single.bytes, [images[2], images[0], images[1]], {annotated: true});
-      await page.locator('#tab-export').click(); await page.locator('#pdf-layout').selectOption('handout'); await idle();
+      await page.locator('#tab-export').click(); await openExportSettings(); await page.locator('#pdf-layout').selectOption('handout'); await idle();
       const failure = await page.evaluate(async () => {
         const original = IDBObjectStore.prototype.put;
         IDBObjectStore.prototype.put = function(value, key) { if (this.name === 'settings' && key === 'exportPDF') { this.transaction.abort(); throw Error('synthetic PDF settings failure'); } return original.call(this, value, key); };
@@ -671,12 +679,13 @@ async function test(name, run) { if (process.env.PPT_TEST_FILTER && !new RegExp(
       await page.evaluate(async () => { const tx = db.transaction('settings', 'readwrite'); tx.objectStore('settings').put({layout: 'unknown', timestamps: 'true', bookmarks: 1}, 'exportPDF'); await new Promise(resolve => tx.oncomplete = resolve); });
       await page.reload(); await idle(); assert.deepEqual(await page.evaluate(() => pdfOptions()), {layout: 'single', timestamps: false, bookmarks: false});
       await page.locator('#tab-export').click();
+      await openExportSettings();
       await page.locator('#pdf-layout').selectOption('handout'); await idle(); await page.locator('#pdf-timestamps').check(); await idle(); await page.locator('#pdf-bookmarks').check(); await idle();
     });
     await test('annotations reach all/selected PDFs, per-job PDFs and both course ZIP entry points with independent batch scope', async () => {
       const all = await download('#pdf', 'annotated-handout'); await inspectPDF(all.bytes, [images[2], images[0], images[1]], {annotated: true, sheets: 2});
       await page.locator('#pages article').nth(1).locator('.page-select').check();
-      const selected = await download('#selected-pdf', 'annotated-selected'); await inspectPDF(selected.bytes, [images[0]], {annotated: true, sheets: 1});
+      const selected = await download('#pdf', 'annotated-selected'); await inspectPDF(selected.bytes, [images[0]], {annotated: true, sheets: 1});
       await page.locator('#tab-export').click();
       const course = await download('#course-zip', 'course-A'); assert.equal(course.name, 'Synthetic A-课次PDF.zip');
       const entries = members(course.bytes); assert.equal(entries.length, 1); await inspectPDF(entries[0].bytes, [images[2], images[0], images[1]], {annotated: true, sheets: 2});
@@ -738,7 +747,7 @@ async function test(name, run) { if (process.env.PPT_TEST_FILTER && !new RegExp(
       await page.evaluate(() => {
         window.originalCreate = PPTDiskCache.create;
         PPTDiskCache.create = async kind => { await new Promise(resolve => window.releaseExport = resolve); return originalCreate(kind); };
-        window.exportPromise = exportRetained('pdf', true);
+        window.exportPromise = exportRetained('pdf');
       });
       await page.waitForFunction(() => !!window.releaseExport);
       for (const id of ['selected-pdf', 'selected-zip', 'pdf', 'export-zip', 'course-zip', 'batch-course-zip', 'pdf-timestamps', 'pdf-bookmarks']) assert(await page.locator('#' + id).isDisabled());
@@ -823,6 +832,7 @@ async function test(name, run) { if (process.env.PPT_TEST_FILTER && !new RegExp(
       assert.equal(await page.evaluate(() => activeLesson.course.name), 'Old local course');
       const event = page.waitForEvent('download');
       try {
+        await openCourseExport();
         await page.locator('#course-zip').click();
         assert(await page.locator('#course-zip').isDisabled());
         assert.equal(await page.evaluate(() => exportBusy), true);
@@ -859,6 +869,7 @@ async function test(name, run) { if (process.env.PPT_TEST_FILTER && !new RegExp(
       await page.waitForFunction(() => !!window.releaseNaming);
       const event = page.waitForEvent('download');
       try {
+        await openCourseExport();
         await page.locator('#course-pdf').click();
         assert.equal(await page.evaluate(() => activeLesson.course.name), 'Old local course');
         assert.equal(await page.evaluate(() => exportBusy), true); assert(await page.locator('#course-pdf').isDisabled());
@@ -890,6 +901,7 @@ async function test(name, run) { if (process.env.PPT_TEST_FILTER && !new RegExp(
       await page.waitForFunction(() => !!window.releaseLesson);
       const event = page.waitForEvent('download');
       try {
+        await openCourseExport();
         await page.locator('#course-pdf').click();
         assert.equal(await page.evaluate(() => activeLesson.course.name), '中文😀 (课程) / 标题');
         assert.equal(await page.evaluate(() => exportBusy), true);
