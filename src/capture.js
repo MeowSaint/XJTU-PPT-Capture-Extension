@@ -1821,7 +1821,7 @@ async function fastTwoPassScan({restart = false} = {}) {
     if (phase === 'analyze') {
       const analyzed = await scanner.analyze({
         step: settings.step, threshold: settings.threshold, signal: controller.signal, start: activeLesson.task.checkpoint, end: video.duration,
-        baselineTime: activeLesson.task.baselineTime, candidates: activeLesson.task.analysis.candidates || [], compare, suspect,
+        baselineTime: activeLesson.task.baselineTime, candidates: activeLesson.task.analysis.candidates || [], compare, suspect, slideFilter: true,
         checkpoint: async p => {
           const taskNext = {...activeLesson.task, checkpoint: p.time, baselineTime: p.baselineTime, analysis: {...activeLesson.task.analysis, candidates: p.candidates}};
           const ranges = PPTLibrary.mergeRanges(taskNext.coverage.ranges, {start: coveredTo, end: p.time, time: coveredTo});
@@ -1846,7 +1846,7 @@ async function fastTwoPassScan({restart = false} = {}) {
     const times = kept.map(item => item.time);
     const captureStart = activeLesson.task.captureIndex || 0;
     const captured = await scanner.captureCandidates({
-      times, startIndex: captureStart, dedupe: settings.dedupe, threshold: Math.min(settings.threshold, 0.05), signal: controller.signal, save: f => save(f, context), isDuplicate,
+      times, startIndex: captureStart, dedupe: settings.dedupe, threshold: Math.min(settings.threshold, 0.05), signal: controller.signal, save: f => save(f, context), isDuplicate, slideFilter: true,
       checkpoint: async p => {
         const next = {...activeLesson.task, checkpoint: p.time, captureIndex: p.index};
         await persistLesson({...activeLesson, task: next}); activeLesson.task = next;

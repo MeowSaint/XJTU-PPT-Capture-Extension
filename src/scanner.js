@@ -225,9 +225,25 @@ class PPTScanner {
     return largest;
   }
 
+  // The extraction tool should only save presentation-like frames. A slide in
+  // this workflow normally has a light neutral canvas; terminal windows, the
+  // Windows login/desktop, "no signal" placeholders and dark simulation videos
+  // do not. Keep the check permissive enough for dark text on white slides but
+  // require a real light canvas rather than a few bright window controls.
+  static slideLikeSig(sig) {
+    if (!sig || sig.length !== 192 * 108 * 4) return true;
+    let light = 0;
+    for (let i = 0; i < sig.length; i += 4) {
+      const r = sig[i], g = sig[i + 1], b = sig[i + 2];
+      const l = .299 * r + .587 * g + .114 * b;
+      if (l > 185 && Math.max(r, g, b) - Math.min(r, g, b) < 45) light++;
+    }
+    return light / (192 * 108) >= .02;
+  }
+
   async analyze({step = 2, threshold = 1.2, signal, compare = PPTCore.similar, mask = null,
     start = 0, end = this.video.duration, baselineTime = null, candidates = [],
-    checkpoint = async () => {}, suspect = async () => {}, progress = () => {}}) {
+    slideFilter = false, checkpoint = async () => {}, suspect = async () => {}, progress = () => {}}) {
     const duration = this.video.duration;
     if (!(duration > 0) || !Number.isFinite(duration) || !(step > 0) || !Number.isFinite(step) || duration + step === duration) throw Error('视频时长或采样间隔无效');
     const limit = Math.min(end, duration - Math.min(0.05, duration / 2));
@@ -256,6 +272,10 @@ class PPTScanner {
       if (baseline && close(first.sig, baseline)) return;
       const confirmTime = Math.min(limit, time + 0.25);
       const confirmed = confirmTime > time + 0.02 ? await this.seek(confirmTime, signal) : first;
+      // A desktop, terminal, placeholder or simulation video is not a slide,
+      // even when its pixels are stable. Ignore it before it can enter the
+      // candidate plan or replace the baseline slide.
+      if (slideFilter && !PPTScanner.slideLikeSig(confirmed.sig)) return;
       if (!compare(first.sig, confirmed.sig, Math.min(threshold, 0.8))) {
         unstable++;
         const captureTime = Number.isFinite(confirmed.sourceTime) ? confirmed.sourceTime : (confirmTime > time + 0.02 ? confirmTime : time);
@@ -349,13 +369,20 @@ class PPTScanner {
   }
 
   // Second pass: seek only the planned timestamps, then save representatives.
-  async captureCandidates({times = [], startIndex = 0, dedupe = true, threshold = 1.2, signal, save, isDuplicate,
+  async captureCandidates({times = [], startIndex = 0, dedupe = true, threshold = 1.2, signal, save, isDuplicate, slideFilter = false,
     checkpoint = async () => {}, progress = () => {}}) {
     let saved = 0, skipped = 0;
     for (let i = Math.max(0, startIndex); i < times.length; i++) {
       signal?.throwIfAborted();
       const time = times[i], frame = await this.seek(time, signal);
       signal?.throwIfAborted();
+      if (slideFilter && !PPTScanner.slideLikeSig(frame.sig)) {
+        skipped++;
+        await checkpoint({index: i + 1, total: times.length, time, saved, skipped});
+        signal?.throwIfAborted();
+        progress({ratio: (i + 1) / times.length, index: i + 1, total: times.length, time, saved, skipped, duplicate: true});
+        continue;
+      }
       let duplicate = false;
       if (dedupe && isDuplicate) duplicate = await isDuplicate(frame.sig, threshold);
       signal?.throwIfAborted();

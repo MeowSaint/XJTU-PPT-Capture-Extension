@@ -79,6 +79,30 @@ test('analysis ignores isolated clock-like specks when deciding whether a slide 
   assert.deepEqual(Array.from(result.candidates, item => item.time), [.25, 1.25]);
 });
 
+test('two-pass slide filter ignores placeholders, terminals and desktop frames before saving', async () => {
+  const core = require('../src/media.js');
+  const RealScanner = vm.runInNewContext(fs.readFileSync(require.resolve('../src/scanner.js'), 'utf8') + '\nPPTScanner', {PPTCore: core});
+  const white = new Uint8ClampedArray(192 * 108 * 4).fill(240);
+  for (let i = 3; i < white.length; i += 4) white[i] = 255;
+  const dark = new Uint8ClampedArray(192 * 108 * 4).fill(20);
+  const placeholder = new Uint8ClampedArray(192 * 108 * 4);
+  for (let i = 0; i < placeholder.length; i += 4) { placeholder[i] = 60; placeholder[i + 1] = 100; placeholder[i + 2] = 200; placeholder[i + 3] = 255; }
+  assert.equal(RealScanner.slideLikeSig(white), true);
+  assert.equal(RealScanner.slideLikeSig(dark), false);
+  assert.equal(RealScanner.slideLikeSig(placeholder), false);
+
+  const scanner = new RealScanner({duration: 6}, null);
+  scanner.seek = async time => ({sig: time < 1.5 ? dark : time < 3 ? placeholder : white, sourceTime: time});
+  const analysis = await scanner.analyze({step: .5, threshold: 1.2, slideFilter: true, signal: new AbortController().signal, checkpoint: async () => {}});
+  assert.deepEqual(Array.from(analysis.candidates, item => item.time), [3.25]);
+
+  const saved = [];
+  const captured = await scanner.captureCandidates({times: [.5, 2, 3.5], slideFilter: true, signal: new AbortController().signal,
+    save: async frame => { saved.push(frame.sourceTime); return true; }, checkpoint: async () => {}});
+  assert.deepEqual(saved, [3.5]);
+  assert.equal(captured.skipped, 2);
+});
+
 test('second pass seeks only planned timestamps and honors duplicate checks', async () => {
   const scanner = new Scanner({duration: 20}, null), saved = [], seeks = [], checkpoints = [];
   scanner.seek = async time => { seeks.push(time); return {sig: time, sourceTime: time}; };
