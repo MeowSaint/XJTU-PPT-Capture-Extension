@@ -14,7 +14,7 @@
       <div class="brand-block">
         <img class="app-mark" src="icons/icon-32.png" width="28" height="28" alt="">
         <h1>课程 PPT 截取</h1>
-        <span class="version">3.3.0</span>
+        <span class="version">3.2.4</span>
       </div>
       <div class="lesson-bar">
         <label class="lesson-picker" for="lesson-select">
@@ -52,6 +52,36 @@
             <p>选择来源，确认画面，然后开始提取</p>
           </div>
         </div>
+<details id="batch-panel" class="drawer batch-panel">
+          <summary><span>批量处理课次</span><span id="batch-count">未读取</span></summary>
+          <div class="drawer-body">
+            <p id="batch-course-context" class="scope-context">批量列表课程 · 尚未读取</p>
+            <div class="bar batch-actions">
+              <button id="batch-discover" type="button">读取课程课次</button>
+              <button id="batch-retry" type="button" disabled>重试失败课次</button>
+              <button id="batch-select" type="button" disabled>全选</button>
+              <button id="batch-start" type="button" disabled>开始批量提取</button>
+              <button id="batch-course-zip" type="button" disabled>分课 PDF 包</button>
+              <button id="batch-course-pdf" type="button" disabled>合并整课 PDF</button>
+              <button id="batch-course-report" type="button" disabled>课程完整性报告</button>
+            </div>
+            <div class="batch-picker">
+              <span id="batch-job-label" class="batch-picker-label">选择课次</span>
+              <button id="batch-job-toggle" class="batch-job-toggle" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="batch-job-menu" aria-labelledby="batch-job-label batch-job-current-label" disabled>
+                <span id="batch-job-current-mark" class="batch-option-check" aria-hidden="true"></span>
+                <span class="batch-job-current">
+                  <span id="batch-job-current-label" class="batch-job-current-label">暂无课次</span>
+                  <span id="batch-job-current-meta" class="batch-job-current-meta">读取课程后可在此选择</span>
+                </span>
+                <span class="batch-job-chevron" aria-hidden="true"></span>
+              </button>
+              <select id="batch-job-select" class="batch-job-native" tabindex="-1" aria-hidden="true"><option value="">暂无课次</option></select>
+              <div id="batch-job-menu" class="batch-job-menu" role="listbox" aria-labelledby="batch-job-label" hidden></div>
+            </div>
+            <div id="batch-jobs" class="batch-jobs" role="list"></div>
+            <p id="batch-status" class="note" aria-live="polite">在思源课程列表页点“读取课程课次”加载全部课次。</p>
+          </div>
+        </details>
         <div class="settings-zone">
           <div class="setting-tabs" role="tablist" aria-label="工作台设置">
             <button id="tab-source" type="button" role="tab" aria-selected="true" aria-controls="panel-source">视频来源</button>
@@ -139,10 +169,6 @@
               <input id="dedupe" type="checkbox" checked>
               <span>去除重复页</span>
             </label>
-            <label class="check">
-              <input id="smart-scan" type="checkbox" checked>
-              <span>智能防漏扫（较慢，优先质量）</span>
-            </label>
             <label class="field-stack spaced-field">
               <span>每节页数上限</span>
               <input id="page-limit" type="number" min="100" max="20000" step="1" value="5000" aria-describedby="page-limit-note">
@@ -150,7 +176,7 @@
             <p id="page-limit-note" class="note">100–20000 页；达上限或空间不足时暂停并保留进度</p>
             <details class="drawer secondary-tools">
               <summary>采样与漏页</summary>
-              <div class="drawer-body"><p class="note">粗采样可能漏过短暂翻页，可针对时间段细查；动画过渡帧可在“清理相似页”中逐对确认。智能防漏扫改为每 0.25 秒连续判断，忽略时间水印、鼠标轨迹和短动画，并跳过常见桌面/编辑器窗口；扫描更慢，内嵌循环视频仍可能产生多余页。</p></div>
+            <div class="drawer-body"><p class="note">粗采样可能漏过短暂翻页，可针对时间段细查；动画过渡帧可在“清理相似页”中逐对确认。</p></div>
             </details>
             <div class="bar">
               <button id="ignore-select" type="button" aria-pressed="false" disabled>框选忽略区</button>
@@ -240,24 +266,6 @@
             </div>
           </details>
         </section>
-
-        <details id="batch-panel" class="drawer batch-panel" hidden>
-          <summary><span>批量处理课次</span><span id="batch-count">未读取</span></summary>
-          <div class="drawer-body">
-            <p id="batch-course-context" class="scope-context">批量列表课程 · 尚未读取</p>
-            <div class="bar batch-actions">
-              <button id="batch-discover" type="button">读取课程课次</button>
-              <button id="batch-retry" type="button" disabled>重试失败课次</button>
-              <button id="batch-select" type="button" disabled>全选</button>
-              <button id="batch-start" type="button" disabled>开始批量提取</button>
-              <button id="batch-course-zip" type="button" disabled>分课 PDF 包</button>
-              <button id="batch-course-pdf" type="button" disabled>合并整课 PDF</button>
-              <button id="batch-course-report" type="button" disabled>课程完整性报告</button>
-            </div>
-            <div id="batch-jobs" class="batch-jobs" role="list"></div>
-            <p id="batch-status" class="note" aria-live="polite">在思源课程列表页点“读取课程课次”加载全部课次。</p>
-          </div>
-        </details>
       </aside>
 
       <main class="workspace-sheet">
@@ -423,7 +431,7 @@
   </dialog>
   <dialog id="update-dialog" class="workspace-dialog" aria-labelledby="update-title" aria-describedby="update-status">
     <h2 id="update-title">扩展更新</h2>
-    <p>当前版本 <span id="update-current">3.3.0</span><span id="update-available" hidden> · 新版本 <strong id="update-version"></strong></span></p>
+    <p>当前版本 <span id="update-current">3.2.4</span><span id="update-available" hidden> · 新版本 <strong id="update-version"></strong></span></p>
     <p id="update-status" class="note" role="status" aria-live="polite"></p>
     <div class="dialog-actions">
       <a id="update-release" target="_blank" rel="noopener noreferrer" hidden>查看更新</a>

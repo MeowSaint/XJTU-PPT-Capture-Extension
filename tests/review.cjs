@@ -295,7 +295,7 @@ function zipEntries(bytes) {
     });
 
     if (!process.argv.includes('--motion-only')) await test('source, batch and export scopes are discoverable in desktop and narrow workspaces', async () => {
-      assert.equal(await page.locator('#batch-panel').evaluate(panel => !!panel.closest('#workspace-tools') && !panel.closest('#results') && panel.hidden), true, 'batch work is contextual and starts folded away in the capture step');
+      assert.equal(await page.locator('#batch-panel').evaluate(panel => !!panel.closest('#workspace-tools') && !panel.closest('#results') && !panel.hidden && !panel.open), true, 'batch work stays available in the capture step and starts folded away');
       assert.equal(await page.locator('.result-export').isVisible(), false, 'export stays hidden until the workspace has pages');
       assert.equal(await page.locator('#pdf, #export-zip, #selected-pdf, #selected-zip, #filename-preview, #export-settings').evaluateAll(nodes => nodes.length === 6 && nodes.every(node => node.closest('#results'))), true, 'scope, filename and settings shortcut are beside results');
       await seed([{id: 1, image: 0}, {id: 2, image: 1}], {course: {name: '', date: '', start: ''}, page: '', manual: false});

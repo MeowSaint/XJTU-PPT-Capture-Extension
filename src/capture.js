@@ -19,7 +19,7 @@ function learningRange(list, lesson = activeLesson, reviewPages = pages, view = 
 function effectiveExportScope() {
   return exportTarget === 'auto' ? (selectedPages.size ? 'selected' : 'all') : exportTarget;
 }
-let batchJobs = [], batchPage = '', batchRunning = false, batchStopRequested = false, activeBatchJob = null, batchDiscoverySerial = 0;
+let batchJobs = [], batchPage = '', batchRunning = false, batchStopRequested = false, activeBatchJob = null, batchDiscoverySerial = 0, batchViewJobId = '';
 let batchDiscovery = null;
 const referrerRule = 16220;
 let referrerOrigins = new Set(), referrerPage = '', referrerWrites = Promise.resolve();
@@ -65,11 +65,7 @@ $('video-only').onchange = () => {
   if (sourceReady) status('媒体设置已更新，重新加载视频后生效。');
 };
 function namingInfo() { return PPTCourse.normalize({name: $('course-name').value, date: $('course-date').value, start: $('course-start').value}); }
-function scanSettings() {
-  const settings = {step: Number($('mode').value), threshold: Math.max(0.2, Math.min(10, Number($('diff').value) || 1.2)), dedupe: $('dedupe').checked, stable: Number($('stable').value) || 1.5};
-  settings.smart = !!$('smart-scan')?.checked;
-  return settings;
-}
+function scanSettings() { return {step: Number($('mode').value), threshold: Math.max(0.2, Math.min(10, Number($('diff').value) || 1.2)), dedupe: $('dedupe').checked, stable: Number($('stable').value) || 1.5}; }
 function syncAllPages() {
   if (!activeLesson) return;
   allPages = [...allPages.filter(page => page.lessonId !== activeLesson.id), ...pages];
@@ -99,9 +95,8 @@ function applyLesson() {
   const settings = {step: [0.5, 2, 8].includes(saved.step) ? saved.step : 2,
     threshold: Number.isFinite(saved.threshold) && saved.threshold >= 0.2 && saved.threshold <= 10 ? saved.threshold : 1.2,
     dedupe: typeof saved.dedupe === 'boolean' ? saved.dedupe : true,
-    stable: Number.isFinite(saved.stable) && saved.stable >= 0.5 && saved.stable <= 10 ? saved.stable : 1.5,
-    smart: saved.smart !== false};
-  $('mode').value = String(settings.step); $('diff').value = settings.threshold; $('dedupe').checked = settings.dedupe; $('stable').value = settings.stable; if ($('smart-scan')) $('smart-scan').checked = settings.smart;
+    stable: Number.isFinite(saved.stable) && saved.stable >= 0.5 && saved.stable <= 10 ? saved.stable : 1.5};
+  $('mode').value = String(settings.step); $('diff').value = settings.threshold; $('dedupe').checked = settings.dedupe; $('stable').value = settings.stable;
   selectedPages.clear(); selectionAnchor = null; previewPageId = null; last = candidate = null; candidateSince = 0; cancelSelection();
 }
 function persistLesson(lesson = activeLesson, relatedBatch = null) {
@@ -334,7 +329,7 @@ function syncWorkspace() {
   $('export-scope').textContent = `${scopeLabel} · ${learningRange(scopePages).length} / ${pages.length} 页`;
   $('current-course-context').textContent = '当前课次所属课程 · ' + lessonLabel({course: activeLesson ? namingInfo() : sourceCoursePage === coursePage ? sourceCourse : namingInfo()});
   $('batch-course-context').textContent = '批量列表课程 · ' + (batchJobs[0]?.course?.name || (batchPage ? '未命名课程' : '尚未读取'));
-  $('batch-panel').hidden = !(batchJobs.length || batchRunning || batchDiscovery || PPTCore.isCoursePage(coursePage));
+  $('batch-panel').hidden = false;
   const selectedJobs = batchJobs.filter(job => PPTBatch.automatic(job) && job.selected && job.state !== 'done').length;
   const manualJobs = batchJobs.filter(job => job.requiresCrop && !PPTBatch.automatic(job) && job.state !== 'done').length;
   $('batch-count').textContent = batchJobs.length ? `共 ${batchJobs.length} 节 · 已选自动 ${selectedJobs} 节${manualJobs ? ` · 待框选 ${manualJobs} 节` : ''} · ${discoverySummary(batchJobs, savedBatches.find(item => item.page === batchPage)?.discovery)}` : '未读取';
@@ -1806,12 +1801,12 @@ async function fastScan({restart = false, range = null} = {}) {
   context.storageGuard = {committed: 0, checked: false}; lastAcquisitionFailure = '';
   let outcome = null, discovered = [];
   cancelSelection(); controls(); video.pause(); $('progress').value = 0;
-  status(range ? '正在细查所选时间段…' : resume ? `正在从 ${timecode(start)} 继续扫描…` : settings.smart ? '正在智能连续扫描（每 0.25 秒），请保持工具页打开…' : '正在快速扫描，请保持工具页打开…');
+  status(range ? '正在细查所选时间段…' : resume ? `正在从 ${timecode(start)} 继续扫描…` : '正在快速扫描，请保持工具页打开…');
   const started = performance.now();
   try {
     await limitsSave; await persistLesson(); await checkCaptureStorage(context.storageGuard);
     const scanner = new PPTScanner(video, frame, mediaContext);
-    const common = {threshold: settings.threshold, dedupe: range ? true : settings.dedupe, start, end, signal: controller.signal, save: f => save(f, context),
+    const result = await scanner.scan({step: range ? 0.5 : settings.step, threshold: settings.threshold, dedupe: range ? true : settings.dedupe, start, end, baselineTime, signal: controller.signal, save: f => save(f, context),
       compare: (a, b, threshold) => PPTCore.similar(a, b, threshold, context.mask),
       isDuplicate: (sig, threshold) => hasSimilar(sig, threshold, context, context.crop),
       suspect: async item => {
@@ -1828,10 +1823,7 @@ async function fastScan({restart = false, range = null} = {}) {
         await checkCaptureStorage(context.storageGuard);
       },
       progress: p => { $('progress').value = p.ratio; status(`扫描 ${timecode(p.time)} / ${timecode(p.duration)} · ${(p.ratio * 100).toFixed(1)}% · 新增 ${p.saved} 页 · 耗时 ${((performance.now() - started) / 1000).toFixed(1)} 秒`); }
-    };
-    const result = settings.smart
-      ? await scanner.scanSmart(common)
-      : await scanner.scan({...common, step: range ? 0.5 : settings.step, baselineTime});
+    });
     const remaining = originalRanges.flatMap(item => item.end < start || item.start > end ? [item] : [
       ...(item.start < start ? [{...item, end: start, time: Math.min(item.time ?? item.start, start)}] : []),
       ...(item.end > end ? [{...item, start: end, time: Math.max(item.time ?? item.end, end)}] : [])
@@ -1929,18 +1921,70 @@ function syncBatchJob(job) {
   }
   return count;
 }
+function closeBatchJobMenu() {
+  const menu = $('batch-job-menu'), toggle = $('batch-job-toggle');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true; toggle.setAttribute('aria-expanded', 'false');
+}
 function renderBatchJobs() {
   const container = $('batch-jobs'); container.replaceChildren();
   const labels = {'needs-crop': '需要手动框选', manual: '等待框选/提取', pending: '等待', loading: '下载中', scanning: '提取中', done: '已完成', partial: '部分完成', failed: '失败', stopped: '已停止'};
+  const acquisitionLabels = {pending: '读取中', ready: '读取成功', error: '读取失败', unavailable: '确认无可用视频', skipped: '未开课/不可读取'};
+  const picker = $('batch-job-select'), counts = new Map();
+  const toggle = $('batch-job-toggle'), menu = $('batch-job-menu'), currentMark = $('batch-job-current-mark'), currentLabel = $('batch-job-current-label'), currentMeta = $('batch-job-current-meta');
+  if (!batchJobs.some(job => job.id === batchViewJobId)) {
+    batchViewJobId = (activeBatchJob && batchJobs.some(job => job.id === activeBatchJob.id) ? activeBatchJob.id : '') ||
+      batchJobs.find(job => PPTBatch.automatic(job) && job.selected && job.state !== 'done')?.id || batchJobs[0]?.id || '';
+  }
+  picker.replaceChildren(); menu.replaceChildren();
   for (const job of batchJobs) {
-    const count = syncBatchJob(job);
+    const count = syncBatchJob(job); counts.set(job, count);
+    const date = job.course?.date || '未知日期', start = String(job.course?.start || '').slice(0, 5), name = job.sourceName || job.captureCode || job.id, stateText = `${labels[job.state] || job.state} · ${count} 页`;
+    const nativeOption = document.createElement('option');
+    nativeOption.value = job.id;
+    nativeOption.textContent = `${date} ${start} · ${name} · ${stateText}`;
+    picker.append(nativeOption);
+    const item = document.createElement('button'), mark = document.createElement('span'), content = document.createElement('span'), top = document.createElement('span'), time = document.createElement('span'), status = document.createElement('span'), file = document.createElement('span');
+    item.type = 'button'; item.className = 'batch-job-option'; item.dataset.jobId = job.id;
+    item.setAttribute('role', 'option'); item.setAttribute('aria-selected', String(job.id === batchViewJobId));
+    item.setAttribute('aria-label', `${job.selected ? '已勾选' : '未勾选'}，${date} ${start}，${name}，${stateText}`);
+    mark.className = `batch-option-check${job.selected ? ' checked' : ''}`; mark.setAttribute('aria-hidden', 'true');
+    content.className = 'batch-option-content'; top.className = 'batch-option-top';
+    time.className = 'batch-option-time'; time.textContent = `${date} ${start}`;
+    status.className = `batch-option-status ${job.discovery?.state === 'error' ? 'failed' : job.state}`; status.textContent = stateText;
+    file.className = 'batch-option-file'; file.textContent = name;
+    top.append(time, status); content.append(top, file); item.append(mark, content); menu.append(item);
+  }
+  if (!batchJobs.length) {
+    const option = document.createElement('option'); option.value = ''; option.textContent = '暂无课次'; picker.append(option);
+    const empty = document.createElement('div'); empty.className = 'batch-job-empty'; empty.textContent = '暂无课次'; menu.append(empty);
+  }
+  picker.disabled = !batchJobs.length;
+  picker.value = batchViewJobId;
+  picker.onchange = () => { batchViewJobId = picker.value; renderBatchJobs(); };
+  const viewedJob = batchJobs.find(job => job.id === batchViewJobId);
+  toggle.disabled = !batchJobs.length;
+  if (viewedJob) {
+    const count = counts.get(viewedJob) ?? 0, date = viewedJob.course?.date || '未知日期', start = String(viewedJob.course?.start || '').slice(0, 5), name = viewedJob.sourceName || viewedJob.captureCode || viewedJob.id;
+    currentLabel.textContent = `${date} ${start} · ${name}`;
+    currentMeta.textContent = `${viewedJob.selected ? '已勾选' : '未勾选'} · ${labels[viewedJob.state] || viewedJob.state} · ${count} 页`;
+    currentMark.classList.toggle('checked', !!viewedJob.selected);
+  } else {
+    currentLabel.textContent = '暂无课次';
+    currentMeta.textContent = batchJobs.length ? '请选择一个课次' : '读取课程后可在此选择';
+    currentMark.classList.remove('checked');
+    closeBatchJobMenu();
+  }
+  toggle.setAttribute('aria-expanded', String(!menu.hidden));
+  for (const job of viewedJob ? [viewedJob] : []) {
+    const count = counts.get(job) ?? syncBatchJob(job);
     const row = document.createElement('div'), choose = document.createElement('input'), title = document.createElement('span'), state = document.createElement('span'), download = document.createElement('button');
     row.className = 'batch-job'; row.dataset.jobId = job.id;
     choose.type = 'checkbox'; choose.checked = !!job.selected; choose.disabled = batchRunning || job.state === 'done' || !PPTBatch.automatic(job);
-    choose.onchange = () => { job.selected = choose.checked; persistBatch().catch(e => status('批量选择保存失败：' + e.message)); controls(); };
+    choose.onchange = () => { job.selected = choose.checked; persistBatch().catch(e => status('批量选择保存失败：' + e.message)); renderBatchJobs(); };
     const size = job.size ? ` · ${(job.size / 1024 ** 2).toFixed(0)} MB` : '';
     title.textContent = `${job.course?.date || '未知日期'} ${String(job.course?.start || '').slice(0, 5)} · ${job.sourceName || job.captureCode || job.id}${size}${job.requiresCrop ? ' · 仅有 0 路视频' : ''}`;
-    const acquisition = job.discovery, acquisitionLabels = {pending: '读取中', ready: '读取成功', error: '读取失败', unavailable: '确认无可用视频', skipped: '未开课/不可读取'};
+    const acquisition = job.discovery;
     state.className = `batch-state ${acquisition?.state === 'error' ? 'failed' : job.state}`;
     const scanLabel = job.state === 'done' ? (batchLesson(job) && PPTLibrary.integrity({lessons: [batchLesson(job)]}).lessons[0].scan.reachedEnd ? '已扫到尾部' : '尾部待核对') : labels[job.state] || job.state;
     state.textContent = `${scanLabel} · ${count} 页${acquisition ? ` · ${acquisitionLabels[acquisition.state]}${acquisition.code ? ` [${acquisition.code}]` : ''}${acquisition.message ? `：${acquisition.message}` : ''}${acquisition.attempts ? `（尝试 ${acquisition.attempts} 次）` : ''}` : ''}`;
@@ -2159,7 +2203,7 @@ async function runBatch(permission) {
     await checkCaptureStorage({checked: false, committed: 0});
     for (let index = 0; index < selected.length; index++) {
       if (batchStopRequested) break;
-      const job = selected[index]; activeBatchJob = job; job.state = 'loading'; job.error = ''; await persistBatch(); renderBatchJobs();
+      const job = selected[index]; activeBatchJob = job; batchViewJobId = job.id; job.state = 'loading'; job.error = ''; await persistBatch(); renderBatchJobs();
       $('batch-status').textContent = `第 ${index + 1} / ${selected.length} 节：正在加载 ${job.course.date} ${String(job.course.start).slice(0, 5)}…`;
       coursePage = batchPage; sourceCourse = {...job.course}; sourceCoursePage = coursePage;
       const loaded = await loadRemote(job.url, {permissionGranted: true, sourceName: job.sourceName, batchJob: job});
@@ -2206,6 +2250,21 @@ $('batch-start').onclick = () => {
   const permission = origins.length ? chrome.permissions.request({origins}) : Promise.resolve(false);
   runBatch(permission);
 };
+$('batch-job-toggle').onclick = () => {
+  if ($('batch-job-toggle').disabled) return;
+  const menu = $('batch-job-menu');
+  if (menu.hidden) {
+    menu.hidden = false; $('batch-job-toggle').setAttribute('aria-expanded', 'true');
+    $('batch-job-menu').querySelector('[aria-selected="true"]')?.scrollIntoView({block: 'nearest'});
+  } else closeBatchJobMenu();
+};
+$('batch-job-menu').onclick = event => {
+  const item = event.target.closest('.batch-job-option'); if (!item || item.disabled) return;
+  batchViewJobId = item.dataset.jobId; closeBatchJobMenu(); renderBatchJobs(); $('batch-job-toggle').focus({preventScroll: true});
+};
+document.addEventListener('pointerdown', event => { if (event.target instanceof Element && !event.target.closest('.batch-picker')) closeBatchJobMenu(); });
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && !$('batch-job-menu').hidden) { closeBatchJobMenu(); $('batch-job-toggle').focus({preventScroll: true}); } });
+$('batch-panel').addEventListener('toggle', () => { if (!$('batch-panel').open) closeBatchJobMenu(); });
 function stopRealtime() { clearInterval(realtimeTimer); realtimeTimer = null; candidate = last = null; candidateSince = 0; releaseDedupeContext(); controls(); }
 async function realTick() {
   if (realtimeBusy || !realtimeTimer) return;
@@ -2313,7 +2372,15 @@ async function discover() {
     if (coursePage && coursePage !== nextPage && sourceReady && !task && !realtimeTimer) await releaseSource();
     if (revision !== discoverySerial) return;
     coursePage = nextPage;
-    if (batchPage && batchPage !== coursePage) { batchPage = ''; batchJobs = []; renderBatchJobs(); }
+    // Keep the last batch visible even when the selected source tab is not the
+    // original course-list page. Only replace it when this page owns a saved batch.
+    const savedBatch = savedBatches.find(item => item.page === coursePage);
+    if (savedBatch) {
+      batchPage = savedBatch.page;
+      batchJobs = structuredClone(savedBatch.jobs);
+      renderBatchJobs();
+      $('batch-status').textContent = discoverySummary(batchJobs, savedBatch.discovery);
+    }
     acceptCourse({}, coursePage);
     let injectionError = '';
     try {
@@ -2455,7 +2522,7 @@ $('page-limit').onchange = async () => {
   });
   await limitsSave; renderLibrary(); controls();
 };
-for (const id of ['mode', 'diff', 'dedupe', 'stable', 'smart-scan']) $(id).onchange = () => { saveLessonSettings(); controls(); };
+for (const id of ['mode', 'diff', 'dedupe', 'stable']) $(id).onchange = () => { saveLessonSettings(); controls(); };
 if (window.chrome?.storage?.onChanged) chrome.storage.onChanged.addListener(async (changes, area) => {
   const id = Number($('course').value), value = changes['media-' + id]?.newValue;
   if (area !== 'session' || value?.page !== coursePage) return;
