@@ -14,7 +14,7 @@
       <div class="brand-block">
         <img class="app-mark" src="icons/icon-32.png" width="28" height="28" alt="">
         <h1>课程 PPT 截取</h1>
-        <span class="version">3.2.4</span>
+        <span class="version">3.3.0</span>
       </div>
       <p id="current-lesson" class="current-lesson">当前整理 · 尚未选择课次</p>
       <div class="header-tools">
@@ -117,6 +117,10 @@
             <input id="dedupe" type="checkbox" checked>
             <span>去除重复页</span>
           </label>
+          <label class="check">
+            <input id="smart-scan" type="checkbox" checked>
+            <span>智能防漏扫（较慢，优先质量）</span>
+          </label>
           <label class="field-stack spaced-field">
             <span>每节页数上限</span>
             <input id="page-limit" type="number" min="100" max="20000" step="1" value="5000" aria-describedby="page-limit-note">
@@ -124,7 +128,7 @@
           <p id="page-limit-note" class="note">100–20000 页；达上限或空间不足时暂停并保留进度</p>
           <details class="drawer secondary-tools">
             <summary>采样与漏页</summary>
-            <div class="drawer-body"><p class="note">粗采样可能漏过短暂翻页，可针对时间段细查；动画过渡帧可在“清理相似页”中逐对确认。</p></div>
+            <div class="drawer-body"><p class="note">粗采样可能漏过短暂翻页，可针对时间段细查；动画过渡帧可在“清理相似页”中逐对确认。智能防漏扫改为每 0.25 秒连续判断，忽略时间水印、鼠标轨迹和短动画，并跳过常见桌面/编辑器窗口；扫描更慢，内嵌循环视频仍可能产生多余页。</p></div>
           </details>
           <div class="bar">
             <button id="ignore-select" type="button" aria-pressed="false" disabled>框选忽略区</button>
@@ -363,7 +367,7 @@
   </dialog>
   <dialog id="update-dialog" class="workspace-dialog" aria-labelledby="update-title" aria-describedby="update-status">
     <h2 id="update-title">扩展更新</h2>
-    <p>当前版本 <span id="update-current">3.2.4</span><span id="update-available" hidden> · 新版本 <strong id="update-version"></strong></span></p>
+    <p>当前版本 <span id="update-current">3.3.0</span><span id="update-available" hidden> · 新版本 <strong id="update-version"></strong></span></p>
     <p id="update-status" class="note" role="status" aria-live="polite"></p>
     <div class="dialog-actions">
       <a id="update-release" target="_blank" rel="noopener noreferrer" hidden>查看更新</a>

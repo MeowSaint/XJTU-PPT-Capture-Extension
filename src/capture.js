@@ -61,7 +61,11 @@ $('video-only').onchange = () => {
   if (sourceReady) status('媒体设置已更新，重新加载视频后生效。');
 };
 function namingInfo() { return PPTCourse.normalize({name: $('course-name').value, date: $('course-date').value, start: $('course-start').value}); }
-function scanSettings() { return {step: Number($('mode').value), threshold: Math.max(0.2, Math.min(10, Number($('diff').value) || 1.2)), dedupe: $('dedupe').checked, stable: Number($('stable').value) || 1.5}; }
+function scanSettings() {
+  const settings = {step: Number($('mode').value), threshold: Math.max(0.2, Math.min(10, Number($('diff').value) || 1.2)), dedupe: $('dedupe').checked, stable: Number($('stable').value) || 1.5};
+  settings.smart = !!$('smart-scan')?.checked;
+  return settings;
+}
 function syncAllPages() {
   if (!activeLesson) return;
   allPages = [...allPages.filter(page => page.lessonId !== activeLesson.id), ...pages];
@@ -91,8 +95,9 @@ function applyLesson() {
   const settings = {step: [0.5, 2, 8].includes(saved.step) ? saved.step : 2,
     threshold: Number.isFinite(saved.threshold) && saved.threshold >= 0.2 && saved.threshold <= 10 ? saved.threshold : 1.2,
     dedupe: typeof saved.dedupe === 'boolean' ? saved.dedupe : true,
-    stable: Number.isFinite(saved.stable) && saved.stable >= 0.5 && saved.stable <= 10 ? saved.stable : 1.5};
-  $('mode').value = String(settings.step); $('diff').value = settings.threshold; $('dedupe').checked = settings.dedupe; $('stable').value = settings.stable;
+    stable: Number.isFinite(saved.stable) && saved.stable >= 0.5 && saved.stable <= 10 ? saved.stable : 1.5,
+    smart: saved.smart !== false};
+  $('mode').value = String(settings.step); $('diff').value = settings.threshold; $('dedupe').checked = settings.dedupe; $('stable').value = settings.stable; if ($('smart-scan')) $('smart-scan').checked = settings.smart;
   selectedPages.clear(); selectionAnchor = null; previewPageId = null; last = candidate = null; candidateSince = 0; cancelSelection();
 }
 function persistLesson(lesson = activeLesson, relatedBatch = null) {
@@ -1762,12 +1767,12 @@ async function fastScan({restart = false, range = null} = {}) {
   context.storageGuard = {committed: 0, checked: false}; lastAcquisitionFailure = '';
   let outcome = null, discovered = [];
   cancelSelection(); controls(); video.pause(); $('progress').value = 0;
-  status(range ? '正在细查所选时间段…' : resume ? `正在从 ${timecode(start)} 继续扫描…` : '正在快速扫描，请保持工具页打开…');
+  status(range ? '正在细查所选时间段…' : resume ? `正在从 ${timecode(start)} 继续扫描…` : settings.smart ? '正在智能连续扫描（每 0.25 秒），请保持工具页打开…' : '正在快速扫描，请保持工具页打开…');
   const started = performance.now();
   try {
     await limitsSave; await persistLesson(); await checkCaptureStorage(context.storageGuard);
     const scanner = new PPTScanner(video, frame, mediaContext);
-    const result = await scanner.scan({step: range ? 0.5 : settings.step, threshold: settings.threshold, dedupe: range ? true : settings.dedupe, start, end, baselineTime, signal: controller.signal, save: f => save(f, context),
+    const common = {threshold: settings.threshold, dedupe: range ? true : settings.dedupe, start, end, signal: controller.signal, save: f => save(f, context),
       compare: (a, b, threshold) => PPTCore.similar(a, b, threshold, context.mask),
       isDuplicate: (sig, threshold) => hasSimilar(sig, threshold, context, context.crop),
       suspect: async item => {
@@ -1784,7 +1789,10 @@ async function fastScan({restart = false, range = null} = {}) {
         await checkCaptureStorage(context.storageGuard);
       },
       progress: p => { $('progress').value = p.ratio; status(`扫描 ${timecode(p.time)} / ${timecode(p.duration)} · ${(p.ratio * 100).toFixed(1)}% · 新增 ${p.saved} 页 · 耗时 ${((performance.now() - started) / 1000).toFixed(1)} 秒`); }
-    });
+    };
+    const result = settings.smart
+      ? await scanner.scanSmart(common)
+      : await scanner.scan({...common, step: range ? 0.5 : settings.step, baselineTime});
     const remaining = originalRanges.flatMap(item => item.end < start || item.start > end ? [item] : [
       ...(item.start < start ? [{...item, end: start, time: Math.min(item.time ?? item.start, start)}] : []),
       ...(item.end > end ? [{...item, start: end, time: Math.max(item.time ?? item.end, end)}] : [])
@@ -2408,7 +2416,7 @@ $('page-limit').onchange = async () => {
   });
   await limitsSave; renderLibrary(); controls();
 };
-for (const id of ['mode', 'diff', 'dedupe', 'stable']) $(id).onchange = () => { saveLessonSettings(); controls(); };
+for (const id of ['mode', 'diff', 'dedupe', 'stable', 'smart-scan']) $(id).onchange = () => { saveLessonSettings(); controls(); };
 if (window.chrome?.storage?.onChanged) chrome.storage.onChanged.addListener(async (changes, area) => {
   const id = Number($('course').value), value = changes['media-' + id]?.newValue;
   if (area !== 'session' || value?.page !== coursePage) return;

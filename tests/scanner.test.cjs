@@ -760,3 +760,108 @@ test('a proven paused frame can serve an exact repeat only while source and coun
   f.v.getVideoPlaybackQuality = () => ({totalVideoFrames: 2, droppedVideoFrames: 0});
   pending = f.scanner.seek(4); assert.equal(f.sets, 2); f.seeked(); f.frame({presentationTime: 200}); await pending; f.clean();
 });
+
+function smartScan() {
+  return vm.runInNewContext(fs.readFileSync(require.resolve('../src/scanner.js'), 'utf8') + '\nPPTSmartScan', {});
+}
+
+test('smart scan learns a border watermark mask without masking slide content', () => {
+  const S = smartScan(), N = S.W * S.H;
+  const frames = Array.from({length: 80}, () => new Uint8Array(N).fill(220));
+  for (const start of [10, 30, 50]) for (let i = start; i < start + 6; i++) {
+    frames[i][5 * S.W + 5] = 100;
+    frames[i][5 * S.W + 6] = 80;
+  }
+  frames[20][100 * S.W + 150] = 60;
+  const noise = S.learnNoise(frames);
+  assert.equal(noise.windows, 76);
+  assert.equal(noise.mask[5 * S.W + 5], 1);
+  assert.equal(noise.mask[100 * S.W + 150], 0);
+  assert.deepEqual(Array.from(noise.bbox.slice(0, 2)), [0, 3]);
+  assert.ok(noise.count > 0 && noise.count < N * .1);
+});
+
+test('smart scan rejects an overbroad noise mask when the training window has moving content', () => {
+  const S = smartScan(), N = S.W * S.H;
+  const frames = Array.from({length: 80}, () => new Uint8Array(N).fill(220));
+  for (const start of [10, 30, 50]) for (let i = start; i < start + 6; i++) {
+    for (let y = 2; y < Math.floor(S.H * .15); y++) {
+      const row = frames[i], value = i % 2 ? 100 : 40;
+      for (let x = 0; x < S.W; x++) row[y * S.W + x] = value;
+    }
+  }
+  const noise = S.learnNoise(frames);
+  assert.equal(noise.rejected, true);
+  assert.equal(noise.count, 0);
+  assert.equal(noise.bbox, null);
+  assert.equal(noise.mask.some(Boolean), false);
+});
+
+test('smart detector absorbs a moving cursor but saves a small colored build step', () => {
+  const S = smartScan(), N = S.W * S.H, rgb = new Uint8Array(N * 3), base = new Uint8Array(N).fill(220);
+  for (let p = 0; p < N; p++) rgb.set([230, 230, 230], p * 3);
+  const frame = (cursor = null, extra = 0) => {
+    const g = base.slice(), color = rgb.slice();
+    if (cursor) {
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 6; x++) {
+        const p = (cursor[1] + y) * S.W + cursor[0] + x;
+        g[p] = 245; color.set([245, 245, 245], p * 3);
+      }
+    }
+    if (extra >= 1) {
+      for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) {
+        const p = (110 + y) * S.W + 50 + x;
+        g[p] = 86; color.set([230, 30, 30], p * 3);
+      }
+    }
+    if (extra >= 2) {
+      for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) {
+        const p = (40 + y) * S.W + 150 + x;
+        g[p] = 86; color.set([230, 30, 30], p * 3);
+      }
+    }
+    return {g, rgb: color, time: 0};
+  };
+  const noise = {mask: new Uint8Array(N), count: 0, seedCount: 0, windows: 0, bbox: null};
+  const detector = new S.Detector(noise), changes = [];
+  const push = f => { const event = detector.push(f); if (event?.type === 'change') changes.push(event); return event; };
+  for (let i = 0; i < 8; i++) push(frame());
+  assert.equal(detector.started, true);
+  for (let i = 0; i < 8; i++) push(frame(null, 1));
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].changedCount, 36);
+  for (const spot of [[40, 50], [40, 50], [40, 50], [200, 100], [200, 100], [200, 100], [60, 80], [60, 80]]) {
+    assert.equal(push(frame(spot, 1)), null);
+  }
+  assert.equal(changes.length, 1);
+  for (let i = 0; i < 9; i++) push(frame([60, 80], 2));
+  assert.equal(changes.length, 2);
+  assert.equal(changes[1].changedCount, 36);
+});
+
+test('smart slide filter rejects desktop-like frames and blank black but keeps dark title slides', () => {
+  const S = smartScan(), W = S.W, H = S.H, N = W * H;
+  const make = value => {
+    const rgb = new Uint8Array(N * 3), g = new Uint8Array(N);
+    for (let p = 0; p < N; p++) { rgb.set([value, value, value], p * 3); g[p] = value; }
+    return {rgb, g};
+  };
+  const set = (f, x, y, r, gg, b) => {
+    const p = y * W + x; f.rgb.set([r, gg, b], p * 3);
+    f.g[p] = Math.round(.299 * r + .587 * gg + .114 * b);
+  };
+  const slide = make(235);
+  for (let y = 0; y < 16; y++) for (let x = 0; x < W; x++) set(slide, x, y, 30, 70, 150);
+  for (let y = 35; y < 60; y++) for (let x = 30; x < 120; x++) set(slide, x, y, 20, 20, 20);
+  assert.equal(S.slideLikely(slide.rgb, slide.g), true);
+  const dark = make(8);
+  for (let y = 30; y < 45; y++) for (let x = 90; x < 200; x++) set(dark, x, y, 245, 245, 245);
+  assert.equal(S.slideLikely(dark.rgb, dark.g), true);
+  assert.equal(S.slideLikely(make(0).rgb, make(0).g), false);
+  const editor = make(235);
+  for (let y = Math.floor(H * .92); y < H; y++) for (let x = 0; x < W; x++) set(editor, x, y, 10, 10, 10);
+  for (let y = 20; y < 150; y++) for (let x = 0; x < Math.floor(W * .8); x++) {
+    if (x % 8 < 4) set(editor, x, y, 20, 20, 20);
+  }
+  assert.equal(S.slideLikely(editor.rgb, editor.g), false);
+});
