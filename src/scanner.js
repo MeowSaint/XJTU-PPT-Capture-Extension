@@ -180,4 +180,195 @@ class PPTScanner {
     signal.throwIfAborted();
     return {saved, unstable, completedTo: times.at(-1)};
   }
+
+  // First pass: find stable visual changes without saving any images.
+  // The returned candidates are lightweight timeline records, not page captures.
+  static largestComponent(a, b, mask = null) {
+    const width = 192, height = 108, pixels = width * height;
+    if (!a || !b || a.length !== pixels * 4 || b.length !== pixels * 4 || (mask && mask.length !== pixels)) return Infinity;
+    const bias = [0, 0, 0];
+    let count = 0;
+    for (let i = 0; i < pixels; i++) {
+      if (mask?.[i]) continue;
+      count++;
+      for (let c = 0; c < 3; c++) bias[c] += a[i * 4 + c] - b[i * 4 + c];
+    }
+    if (!count) return Infinity;
+    for (let c = 0; c < 3; c++) bias[c] = Math.abs(bias[c] / count) <= 8 ? bias[c] / count : 0;
+    const changed = new Uint8Array(pixels);
+    for (let i = 0; i < pixels; i++) {
+      if (mask?.[i]) continue;
+      const dr = Math.abs(a[i * 4] - b[i * 4] - bias[0]);
+      const dg = Math.abs(a[i * 4 + 1] - b[i * 4 + 1] - bias[1]);
+      const db = Math.abs(a[i * 4 + 2] - b[i * 4 + 2] - bias[2]);
+      if (Math.max(dr, dg, db) >= 24) changed[i] = 1;
+    }
+    const seen = new Uint8Array(pixels);
+    let largest = 0;
+    for (let start = 0; start < pixels; start++) {
+      if (!changed[start] || seen[start]) continue;
+      const stack = [start];
+      seen[start] = 1;
+      let area = 0;
+      while (stack.length) {
+        const p = stack.pop(), x = p % width, y = Math.floor(p / width);
+        area++;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+          const q = ny * width + nx;
+          if (changed[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
+        }
+      }
+      if (area > largest) largest = area;
+    }
+    return largest;
+  }
+
+  async analyze({step = 2, threshold = 1.2, signal, compare = PPTCore.similar, mask = null,
+    start = 0, end = this.video.duration, baselineTime = null, candidates = [],
+    checkpoint = async () => {}, suspect = async () => {}, progress = () => {}}) {
+    const duration = this.video.duration;
+    if (!(duration > 0) || !Number.isFinite(duration) || !(step > 0) || !Number.isFinite(step) || duration + step === duration) throw Error('视频时长或采样间隔无效');
+    const limit = Math.min(end, duration - Math.min(0.05, duration / 2));
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > duration || start > end || start > limit) throw Error('视频扫描区间无效');
+    if (baselineTime !== null && (!Number.isFinite(baselineTime) || baselineTime < 0 || baselineTime > duration)) throw Error('视频基准时间无效');
+    const times = PPTCore.sampleTimes(duration, step, start).filter(time => time <= limit);
+    if (times.at(-1) !== limit) times.push(limit);
+    const found = (candidates || []).filter(item => item && Number.isFinite(item.time)).map(item => ({...item}));
+    const already = time => found.some(item => Math.abs(item.time - time) < 0.02 || (Number.isFinite(item.start) && Math.abs(item.start - time) < 0.02));
+    let baseline = null, lastCoarse = null, previousTime = start, unstable = 0;
+    const same = (a, b) => compare(a, b, threshold);
+    // Candidate analysis is deliberately more sensitive than the final page
+    // threshold, so small annotations and incremental slide builds stay in the
+    // plan for the second pass. A difference below this percentage is treated
+    // as unchanged; the classic callback still receives the user's threshold
+    // for its own decisions.
+    const close = (a, b) => compare(a, b, Math.min(threshold, 0.05));
+    if (baselineTime !== null) {
+      signal?.throwIfAborted();
+      baseline = (await this.seek(baselineTime, signal)).sig;
+      signal?.throwIfAborted();
+    }
+    const consider = async (time, known) => {
+      signal?.throwIfAborted();
+      const first = known || await this.seek(time, signal);
+      if (baseline && close(first.sig, baseline)) return;
+      const confirmTime = Math.min(limit, time + 0.25);
+      const confirmed = confirmTime > time + 0.02 ? await this.seek(confirmTime, signal) : first;
+      if (!compare(first.sig, confirmed.sig, Math.min(threshold, 0.8))) {
+        unstable++;
+        const captureTime = Number.isFinite(confirmed.sourceTime) ? confirmed.sourceTime : (confirmTime > time + 0.02 ? confirmTime : time);
+        const distance = baseline ? PPTCore.frameDistance(baseline, confirmed.sig, mask) : {changed: 100, mean: 100};
+        if (!already(captureTime)) found.push({start: time, time: captureTime, area: distance.changed, mean: distance.mean, unstable: true});
+        await suspect({start: Math.max(start, time - 0.5), end: Math.min(end, time + 0.5), time});
+        signal?.throwIfAborted();
+        return;
+      }
+      const distance = baseline ? PPTCore.frameDistance(baseline, confirmed.sig, mask) : {changed: 100, mean: 100};
+      // A changing recording clock and tiny compression specks can leave a few
+      // isolated pixels behind. They are not a slide edit. Require a compact
+      // visible mark (a real annotation or glyph) for nominally tiny changes,
+      // while keeping the sensitive whole-frame check for normal edits.
+      if (baseline && distance.changed < .8 && PPTScanner.largestComponent(baseline, confirmed.sig, mask) < 8) return;
+      const captureTime = Number.isFinite(confirmed.sourceTime) ? confirmed.sourceTime : (confirmTime > time + 0.02 ? confirmTime : time);
+      if (!already(captureTime)) found.push({start: time, time: captureTime, area: distance.changed, mean: distance.mean});
+      baseline = confirmed.sig; baselineTime = captureTime;
+      signal?.throwIfAborted();
+    };
+    for (let i = 0; i < times.length; i++) {
+      signal?.throwIfAborted();
+      const time = times[i], coarse = await this.seek(time, signal);
+      if (lastCoarse && !close(lastCoarse.sig, coarse.sig) && time - previousTime > 0.55) {
+        for (let fine = previousTime + 0.5; fine < time - 0.02; fine += 0.5) await consider(fine);
+      }
+      await consider(time, coarse);
+      lastCoarse = coarse; previousTime = time;
+      signal?.throwIfAborted();
+      await checkpoint({time, duration, unstable, baselineTime, candidates: found.slice()});
+      signal?.throwIfAborted();
+      progress({ratio: (i + 1) / times.length, time, duration, unstable, candidates: found.slice()});
+    }
+    signal?.throwIfAborted();
+    return {candidates: found, unstable, baselineTime, completedTo: times.at(-1)};
+  }
+
+  // Classify dense, large visual changes as video/animation and drop those candidates.
+  // Small incremental edits and isolated slide changes stay in the plan.
+  static plan(candidates, {duration = Infinity, window = 10, count = 4, minArea = 4, bridge = 15, join = 6, tailDwell = 3} = {}) {
+    const list = (candidates || []).filter(item => item && Number.isFinite(item.time) && (Number.isFinite(item.start) || Number.isFinite(item.time))).map((item, index) => ({
+      item, index, start: Number.isFinite(item.start) ? item.start : item.time, time: Number.isFinite(item.time) ? item.time : item.start,
+      area: Number.isFinite(item.area) ? item.area : 100,
+    })).sort((a, b) => a.start - b.start || a.index - b.index);
+    const n = list.length, large = list.map(item => item.area >= minArea), flagged = new Array(n).fill(false);
+    const burst = list.map((item, index) => {
+      const dwell = (list[index + 1]?.start ?? duration) - item.start;
+      return item.area >= minArea && (item.item.unstable === true || dwell < tailDwell);
+    });
+    for (let i = 0; i < n; i++) {
+      if (!burst[i]) continue;
+      let total = 0;
+      for (let j = i; j < n && list[j].start - list[i].start <= window + 1e-9; j++) if (burst[j]) total++;
+      if (total >= count) flagged[i] = true;
+    }
+    const runs = [];
+    for (let i = 0; i < n; i++) {
+      if (!flagged[i]) continue;
+      let a = i, b = i;
+      while (b + 1 < n && flagged[b + 1]) b++;
+      while (a > 0 && large[a - 1] && list[a].start - list[a - 1].start <= bridge) {
+        const previous = list[a - 1], dwell = list[a].start - previous.start;
+        if (!(previous.item.unstable === true || dwell < tailDwell)) break;
+        a--;
+      }
+      while (b + 1 < n && large[b + 1] && list[b + 1].start - list[b].start <= join) {
+        b++;
+        const dwell = (list[b + 1]?.start ?? duration) - list[b].start;
+        if (!(dwell < tailDwell)) break;
+      }
+      runs.push({a, b});
+      i = b;
+    }
+    const merged = [];
+    for (const run of runs) {
+      const previous = merged.at(-1);
+      let canMerge = false;
+      if (previous) {
+        let smallOnly = true;
+        for (let k = previous.b + 1; k < run.a; k++) if (large[k]) { smallOnly = false; break; }
+        canMerge = (run.a <= previous.b + 1 || list[run.a].start - list[previous.b].start <= join) && smallOnly;
+      }
+      if (canMerge) previous.b = Math.max(previous.b, run.b); else merged.push({...run});
+    }
+    const removedIndexes = new Set();
+    for (const run of merged) for (let i = run.a; i <= run.b; i++) removedIndexes.add(i);
+    const kept = [], removed = [], videoRanges = [];
+    for (let i = 0; i < n; i++) (removedIndexes.has(i) || list[i].item.unstable === true ? removed : kept).push(list[i].item);
+    for (const run of merged) videoRanges.push({start: list[run.a].start, end: list[run.b].time, count: run.b - run.a + 1});
+    return {kept, removed, videoRanges, options: {duration, window, count, minArea, bridge, join, tailDwell}};
+  }
+
+  // Second pass: seek only the planned timestamps, then save representatives.
+  async captureCandidates({times = [], startIndex = 0, dedupe = true, threshold = 1.2, signal, save, isDuplicate,
+    checkpoint = async () => {}, progress = () => {}}) {
+    let saved = 0, skipped = 0;
+    for (let i = Math.max(0, startIndex); i < times.length; i++) {
+      signal?.throwIfAborted();
+      const time = times[i], frame = await this.seek(time, signal);
+      signal?.throwIfAborted();
+      let duplicate = false;
+      if (dedupe && isDuplicate) duplicate = await isDuplicate(frame.sig, threshold);
+      signal?.throwIfAborted();
+      if (duplicate) skipped++;
+      else {
+        const added = await save(frame);
+        signal?.throwIfAborted();
+        if (added !== false) saved++;
+      }
+      await checkpoint({index: i + 1, total: times.length, time, saved, skipped});
+      signal?.throwIfAborted();
+      progress({ratio: (i + 1) / times.length, index: i + 1, total: times.length, time, saved, skipped, duplicate});
+    }
+    return {saved, skipped, completed: times.length};
+  }
 }

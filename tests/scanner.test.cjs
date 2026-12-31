@@ -26,6 +26,72 @@ test('isolated pixel noise never creates a slide, and a large unstable transitio
   assert.equal(result.unstable, 1); assert.deepEqual(suspects, [0]); assert.deepEqual(saved, [.75]);
 });
 
+test('two-pass analysis records stable changes without saving and the plan removes dense large video bursts', async () => {
+  const core = require('../src/media.js');
+  const RealScanner = vm.runInNewContext(fs.readFileSync(require.resolve('../src/scanner.js'), 'utf8') + '\nPPTScanner', {PPTCore: core});
+  const a = new Uint8ClampedArray(192 * 108 * 4).fill(255), b = a.slice();
+  for (let i = 0; i < b.length; i += 4) { b[i] = 0; b[i + 1] = 0; b[i + 2] = 0; }
+  const scanner = new RealScanner({duration: 20}, null), checkpoints = [];
+  scanner.seek = async time => ({sig: time >= 10.5 ? b : a, sourceTime: time});
+  const result = await scanner.analyze({step: 2, threshold: 1.2, signal: new AbortController().signal,
+    checkpoint: async p => checkpoints.push({time: p.time, candidates: p.candidates.length})});
+  assert.deepEqual(Array.from(result.candidates, item => item.time), [.25, 10.75]);
+  assert.ok(result.candidates[1].area > 50);
+  assert.equal(checkpoints.at(-1).candidates, 2);
+
+  const point = (start, area) => ({start, time: start + .25, area, mean: area});
+  const candidates = [point(0, 100), point(10, 30), point(26, 20), point(27, 20), point(38, 20), point(40, 20), point(42, 20), point(43, 20), point(44, 20), point(70, 25)];
+  const plan = RealScanner.plan(candidates, {duration: 100});
+  assert.deepEqual(Array.from(plan.removed, item => item.start), [38, 40, 42, 43, 44]);
+  assert.deepEqual(Array.from(plan.kept, item => item.start), [0, 10, 26, 27, 70]);
+  assert.equal(plan.videoRanges.length, 1);
+  const builds = [point(1, .2), point(2, .3), point(3, .1), point(4, .4), point(5, .2)];
+  assert.equal(RealScanner.plan(builds, {duration: 20}).removed.length, 0, 'small incremental changes are not a video burst');
+});
+
+test('analysis records unstable transition frames so the plan can drop a dense video segment', async () => {
+  const core = require('../src/media.js');
+  const RealScanner = vm.runInNewContext(fs.readFileSync(require.resolve('../src/scanner.js'), 'utf8') + '\nPPTScanner', {PPTCore: core});
+  const white = new Uint8ClampedArray(192 * 108 * 4).fill(255), black = new Uint8ClampedArray(192 * 108 * 4), gray = new Uint8ClampedArray(192 * 108 * 4).fill(128);
+  const scanner = new RealScanner({duration: 20}, null);
+  scanner.seek = async time => ({sig: time >= 5 && Math.abs(time - Math.round(time)) < .01 ? black : time >= 5 && Math.abs(time - (Math.round(time) + .25)) < .03 ? gray : white, sourceTime: time});
+  const result = await scanner.analyze({step: 2, threshold: 1.2, signal: new AbortController().signal, checkpoint: async () => {}});
+  assert.ok(result.candidates.some(item => item.unstable === true));
+  const plan = RealScanner.plan(result.candidates, {duration: 20});
+  assert.equal(plan.videoRanges.length, 1);
+  assert.deepEqual(Array.from(plan.kept, item => item.time), [.25]);
+  assert.ok(plan.removed.length > 4);
+});
+
+test('analysis ignores isolated clock-like specks when deciding whether a slide changed', async () => {
+  const core = require('../src/media.js');
+  const RealScanner = vm.runInNewContext(fs.readFileSync(require.resolve('../src/scanner.js'), 'utf8') + '\nPPTScanner', {PPTCore: core});
+  const width = 192, base = new Uint8ClampedArray(width * 108 * 4).fill(255);
+  const micro = base.slice(), real = base.slice();
+  for (const [x, y] of [[10, 2], [22, 2]]) for (let dy = 0; dy < 2; dy++) {
+    const row = (y + dy) * width + x;
+    for (let dx = 0; dx < (x === 10 ? 3 : 2); dx++) micro.set([0, 0, 0, 255], (row + dx) * 4);
+  }
+  for (let y = 40; y < 44; y++) for (let x = 40; x < 44; x++) real.set([255, 0, 0, 255], (y * width + x) * 4);
+  const scanner = new RealScanner({duration: 2}, null);
+  scanner.seek = async time => ({sig: time >= 1 ? real : time >= .5 ? micro : base, sourceTime: time});
+  const result = await scanner.analyze({step: .5, threshold: 1.2, signal: new AbortController().signal, checkpoint: async () => {}});
+  assert.deepEqual(Array.from(result.candidates, item => item.time), [.25, 1.25]);
+});
+
+test('second pass seeks only planned timestamps and honors duplicate checks', async () => {
+  const scanner = new Scanner({duration: 20}, null), saved = [], seeks = [], checkpoints = [];
+  scanner.seek = async time => { seeks.push(time); return {sig: time, sourceTime: time}; };
+  const result = await scanner.captureCandidates({times: [1, 5, 9], dedupe: true, threshold: 1.2, signal: new AbortController().signal,
+    save: async frame => { saved.push(frame.sourceTime); return true; },
+    isDuplicate: async sig => sig === 5,
+    checkpoint: async p => checkpoints.push(p.index), progress() {}});
+  assert.deepEqual(seeks, [1, 5, 9]);
+  assert.deepEqual(saved, [1, 9]);
+  assert.deepEqual(checkpoints, [1, 2, 3]);
+  assert.deepEqual({...result}, {saved: 2, skipped: 1, completed: 3});
+});
+
 test('completedTo is the last checkpointed safe sample and waits for its commit', async () => {
   const {scanner} = rangeFixture(4), entered = gate(), release = gate();
   let returned = false;

@@ -1780,7 +1780,116 @@ async function exportCourseZIP(courseKey, statusId = 'status', directoryPage) {
     report('整课导出失败：' + message);
   } finally { exportBusy = false; controls(); }
 }
+async function fastTwoPassScan({restart = false} = {}) {
+  if (task || realtimeTimer || realtimeBusy || reviewBusy || exportBusy || pageWrites || !sourceReady || !ready || !activeLesson) return null;
+  if (activeBatchJob?.requiresCrop && (!activeBatchJob.cropConfirmed || activeBatchJob.cropRejected)) {
+    selectionMode = 'crop'; selectionRect = {...crop}; draw(); status('本节 0 路视频需要手动确认 PPT 裁剪区域。'); return null;
+  }
+  const resume = !restart && canResume(), settings = scanSettings(), originalRanges = structuredClone(activeLesson.suspects || []);
+  const prior = resume ? activeLesson.task : null, priorAnalysis = prior?.analysis?.version === 1 ? prior.analysis : null;
+  let phase = resume && priorAnalysis?.planDone && prior.phase === 'capture' ? 'capture' : 'analyze';
+  const analysisStart = phase === 'analyze' ? (resume && prior ? prior.checkpoint : 0) : 0;
+  const baselineTime = phase === 'analyze' && resume && Object.hasOwn(prior, 'baselineTime') ? prior.baselineTime : null;
+  task = new AbortController(); const controller = task, before = pages.length, manualJob = activeBatchJob?.requiresCrop && !batchRunning ? activeBatchJob : null;
+  scanId = resume ? prior.id : crypto.randomUUID();
+  if (!resume || !priorAnalysis) {
+    const coverage = resume && prior.coverage ? structuredClone(prior.coverage)
+      : {version: 1, sourceKey: PPTLibrary.key(activeLesson.source), trackKey: PPTBatch.trackKey(activeLesson.source), duration: video.duration, ranges: [], reachedEnd: false};
+    activeLesson.task = {id: scanId, state: 'running', phase: 'analyze', checkpoint: analysisStart, baselineTime, duration: video.duration, settings, crop: {...crop}, ignoreRect: ignoreRect && {...ignoreRect}, coverage,
+      comparisonVersion: resume && prior?.comparisonVersion !== 'v2.4.0' ? 'mixed' : 'v2.4.0',
+      analysis: {version: 1, planDone: false, candidates: [], videoRanges: [], kept: [], completedTo: null, unstable: 0, scanStart: analysisStart}};
+    phase = 'analyze';
+  } else activeLesson.task = {...prior, state: 'running', phase, settings};
+  const ranAnalysis = phase === 'analyze';
+  let coveredTo = analysisStart;
+  const context = createDedupeContext(controller.signal);
+  context.storageGuard = {committed: 0, checked: false}; lastAcquisitionFailure = '';
+  let outcome = null, discovered = [];
+  cancelSelection(); controls(); video.pause(); $('progress').value = 0;
+  status(phase === 'capture' ? '正在按分析结果截图，请保持工具页打开…' : '正在分析视频画面，暂不保存截图，请保持工具页打开…');
+  const started = performance.now();
+  try {
+    await limitsSave; await persistLesson(); await checkCaptureStorage(context.storageGuard);
+    const scanner = new PPTScanner(video, frame, mediaContext);
+    const compare = (a, b, threshold) => PPTCore.similar(a, b, threshold, context.mask);
+    const isDuplicate = (sig, threshold) => hasSimilar(sig, threshold, context, context.crop);
+    const suspect = async item => {
+      discovered = PPTLibrary.mergeRanges(discovered, item);
+      const suspects = PPTLibrary.mergeRanges(activeLesson.suspects, item);
+      await persistLesson({...activeLesson, suspects}); activeLesson.suspects = suspects;
+    };
+    if (phase === 'analyze') {
+      const analyzed = await scanner.analyze({
+        step: settings.step, threshold: settings.threshold, signal: controller.signal, start: activeLesson.task.checkpoint, end: video.duration,
+        baselineTime: activeLesson.task.baselineTime, candidates: activeLesson.task.analysis.candidates || [], compare, suspect,
+        checkpoint: async p => {
+          const taskNext = {...activeLesson.task, checkpoint: p.time, baselineTime: p.baselineTime, analysis: {...activeLesson.task.analysis, candidates: p.candidates}};
+          const ranges = PPTLibrary.mergeRanges(taskNext.coverage.ranges, {start: coveredTo, end: p.time, time: coveredTo});
+          taskNext.coverage = {...taskNext.coverage, ranges}; coveredTo = p.time;
+          await persistLesson({...activeLesson, task: taskNext}); activeLesson.task = taskNext;
+          await checkCaptureStorage(context.storageGuard);
+        },
+        progress: p => {
+          $('progress').value = p.ratio * 0.5;
+          status(`分析视频画面 ${timecode(p.time)} / ${timecode(p.duration)} · ${(p.ratio * 100).toFixed(1)}% · 候选 ${p.candidates.length} 个 · 耗时 ${((performance.now() - started) / 1000).toFixed(1)} 秒（此阶段暂不保存截图）`);
+        }
+      });
+      const plan = PPTScanner.plan(analyzed.candidates, {duration: video.duration});
+      const analysisState = {version: 1, planDone: true, candidates: analyzed.candidates, videoRanges: plan.videoRanges, kept: plan.kept, completedTo: analyzed.completedTo,
+        unstable: analyzed.unstable, scanStart: activeLesson.task.analysis.scanStart ?? analysisStart};
+      const ranges = PPTLibrary.mergeRanges(activeLesson.task.coverage.ranges, {start: coveredTo, end: analyzed.completedTo, time: coveredTo});
+      const next = {...activeLesson.task, phase: 'capture', checkpoint: analyzed.completedTo, baselineTime: null, captureIndex: 0, analysis: analysisState, coverage: {...activeLesson.task.coverage, ranges}};
+      await persistLesson({...activeLesson, task: next}); activeLesson.task = next;
+      phase = 'capture';
+    }
+    const kept = activeLesson.task.analysis?.kept || [];
+    const times = kept.map(item => item.time);
+    const captureStart = activeLesson.task.captureIndex || 0;
+    const captured = await scanner.captureCandidates({
+      times, startIndex: captureStart, dedupe: settings.dedupe, threshold: Math.min(settings.threshold, 0.05), signal: controller.signal, save: f => save(f, context), isDuplicate,
+      checkpoint: async p => {
+        const next = {...activeLesson.task, checkpoint: p.time, captureIndex: p.index};
+        await persistLesson({...activeLesson, task: next}); activeLesson.task = next;
+        await checkCaptureStorage(context.storageGuard);
+      },
+      progress: p => {
+        $('progress').value = 0.5 + 0.5 * p.ratio;
+        const removed = activeLesson.task.analysis?.videoRanges?.length || 0;
+        status(`按分析结果截图 ${p.index} / ${p.total} · 已新增 ${pages.length - before} 页 · 已跳过视频段 ${removed} 段 · 耗时 ${((performance.now() - started) / 1000).toFixed(1)} 秒`);
+      }
+    });
+    const limit = video.duration - Math.min(0.05, video.duration / 2), completedTo = activeLesson.task.analysis?.completedTo ?? limit;
+    const remaining = ranAnalysis ? originalRanges.filter(item => item.end < analysisStart || item.start > video.duration) : originalRanges;
+    const suspects = discovered.reduce((list, item) => PPTLibrary.mergeRanges(list, item), remaining.reduce((list, item) => PPTLibrary.mergeRanges(list, item), []));
+    const next = {...activeLesson.task, state: 'done', phase: 'done', coverage: {...activeLesson.task.coverage, reachedEnd: completedTo >= limit - 1e-6}, suspects};
+    await persistLesson({...activeLesson, task: next, suspects}); activeLesson.task = next; activeLesson.suspects = suspects;
+    const verifiedTail = PPTLibrary.integrity({lessons: [activeLesson]}).lessons[0].scan.reachedEnd;
+    const analysis = activeLesson.task.analysis;
+    const removedCount = (analysis?.candidates?.length || 0) - (analysis?.kept?.length || 0);
+    $('progress').value = 1;
+    outcome = {saved: captured.saved, unstable: analysis?.unstable || 0, completedTo, plan: analysis};
+    status(`提取完成：新增 ${pages.length - before} 页，本节共 ${pages.length} 页，耗时 ${((performance.now() - started) / 1000).toFixed(1)} 秒。${verifiedTail ? '已从头连续扫到尾部。' : '尚无从头连续扫到尾部的证据。'}${removedCount ? `已剔除 ${analysis.videoRanges.length} 段疑似视频画面（${removedCount} 个候选时间点）。` : ''}${activeLesson.suspects.length ? `还有 ${activeLesson.suspects.length} 个时间段待复核。` : ''}\n请先筛选页面，再下载 PDF 或图片包。`);
+  } catch (e) {
+    lastAcquisitionFailure = acquisitionReason(e);
+    let message = e.name === 'AbortError' ? `已停止，本次新增 ${pages.length - before} 页。` : '提取中断，已截页面已保留：' + e.message;
+    activeLesson.task = {...activeLesson.task, state: e.name === 'AbortError' || lastAcquisitionFailure ? 'paused' : 'failed', ...(lastAcquisitionFailure ? {reason: lastAcquisitionFailure} : {})};
+    try { await persistLesson(); } catch (storage) { message += '；任务状态未能保存：' + storage.message; }
+    status(message);
+  } finally {
+    releaseDedupeContext(context); scanId = ''; task = null; video.pause();
+    if (manualJob) {
+      const count = batchPageCount(manualJob); manualJob.pages = count;
+      manualJob.state = outcome ? 'done' : count ? 'partial' : lastAcquisitionFailure ? 'stopped' : 'failed'; manualJob.error = outcome ? '' : $('status').textContent;
+      try { await persistBatch(manualJob); } catch (e) { status('批量状态保存失败：' + e.message); }
+      renderBatchJobs();
+      $('batch-status').textContent = outcome ? `本节 0 路视频本次扫描结束，共 ${count} 页；尾部覆盖与待复核范围请查看课程报告。` : `本节 0 路视频未完成，已保留 ${count} 页。${lastAcquisitionFailure ? manualJob.error : ''}`;
+    }
+    renderLibrary(); controls();
+  }
+  return outcome;
+}
 async function fastScan({restart = false, range = null} = {}) {
+  if (!range) return fastTwoPassScan({restart});
   if (task || realtimeTimer || realtimeBusy || reviewBusy || exportBusy || pageWrites || !sourceReady || !ready || !activeLesson) return null;
   if (activeBatchJob?.requiresCrop && (!activeBatchJob.cropConfirmed || activeBatchJob.cropRejected)) {
     selectionMode = 'crop'; selectionRect = {...crop}; draw(); status('本节 0 路视频需要手动确认 PPT 裁剪区域。'); return null;
