@@ -842,6 +842,38 @@ test('cached presentation is invalidated by time, source, dimensions, playback, 
   }
 });
 
+test('hidden pages can seek and finish loading without waiting for video frame callbacks', async () => {
+  const core = require('../src/media.js');
+  const view = new EventTarget();
+  view.visibilityState = 'hidden';
+  const v = Object.assign(new EventTarget(), {
+    src: 'blob:hidden', currentSrc: 'blob:hidden', srcObject: null, readyState: 4, seeking: false, paused: true,
+    videoWidth: 192, videoHeight: 108, duration: 10,
+    getVideoPlaybackQuality: () => ({totalVideoFrames: 10, droppedVideoFrames: 0}),
+  });
+  let clock = 0, rvfc = 0;
+  Object.defineProperty(v, 'currentTime', {
+    get: () => clock,
+    set(value) { clock = value; queueMicrotask(() => v.dispatchEvent(new Event('seeked'))); },
+  });
+  v.requestVideoFrameCallback = () => { rvfc++; return 1; };
+  v.cancelVideoFrameCallback = () => {};
+  const HiddenScanner = vm.runInNewContext(fs.readFileSync(require.resolve('../src/scanner.js'), 'utf8') + '\nPPTScanner', {
+    PPTCore: core, document: view, DOMException, performance: {now: () => 0},
+    setTimeout() { return 1; }, clearTimeout() {},
+  });
+  const scanner = new HiddenScanner(v, time => ({sig: time, sourceTime: time}));
+  assert.deepEqual({...await scanner.seek(3)}, {sig: 3, sourceTime: 3});
+  assert.equal(v.currentTime, 3);
+  assert.equal(rvfc, 0, 'hidden seek must not wait for a video frame callback');
+  const observation = HiddenScanner.prime(v, undefined, {local: true});
+  v.dispatchEvent(new Event('loadeddata'));
+  await observation.ready;
+  observation.verify();
+  observation.dispose();
+  assert.equal(require('node:events').getEventListeners(v, 'seeked').length, 0);
+});
+
 test('a proven paused frame can serve an exact repeat only while source and counters agree', async () => {
   const f = presentedVideo(); let pending = f.scanner.seek(4); f.seeked(); f.frame(); await pending; f.clean();
   assert.equal((await f.scanner.seek(4)).pixel, 'red'); assert.equal(f.sets, 1); f.clean();

@@ -7,6 +7,9 @@ class PPTScanner {
     return q && Number.isFinite(q.totalVideoFrames) && Number.isFinite(q.droppedVideoFrames) && q.droppedVideoFrames >= 0 &&
       q.totalVideoFrames > q.droppedVideoFrames && video.videoWidth > 0 && video.videoHeight > 0 ? [q.totalVideoFrames, q.droppedVideoFrames, video.videoWidth, video.videoHeight] : null;
   }
+  static background() {
+    return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  }
   // The load owner must arm before attaching the new source: a paused initial frame
   // need not produce another callback when a scanner is constructed later.
   static prime(video, signal, mediaContext = {}) {
@@ -15,6 +18,7 @@ class PPTScanner {
     const state = {}; PPTScanner.frames.set(video, state);
     if (typeof video.requestVideoFrameCallback !== 'function' || typeof video.cancelVideoFrameCallback !== 'function') return {ready: Promise.resolve(), verify() { signal?.throwIfAborted(); }, dispose() {}};
     let dispose;
+    const view = typeof document !== 'undefined' ? document : null;
     const ready = new Promise((resolve, reject) => {
       let settled = false, callback, attached, candidate, started = performance.now();
       const matches = source => source[1] === video.src && source[2] === video.srcObject && (!source[0] || source[0] === video.currentSrc);
@@ -22,6 +26,7 @@ class PPTScanner {
       const cleanup = () => {
         clearTimeout(timer); if (callback !== undefined) video.cancelVideoFrameCallback(callback);
         for (const [type, fn] of listeners) video.removeEventListener(type, fn);
+        view?.removeEventListener('visibilitychange', visibility);
         signal?.removeEventListener('abort', abort); delete state.dispose;
       };
       const finish = error => {
@@ -34,9 +39,16 @@ class PPTScanner {
         const counts = PPTScanner.quality(video);
         if (candidate && matches(candidate.source) && video.readyState >= 2 && !video.seeking && video.currentTime === candidate.nativeTime && counts) {
           state.proof = {...candidate, time: video.currentTime, counts}; finish();
+        } else if (PPTScanner.background() && video.readyState >= 2 && !video.seeking && counts) {
+          if (!attached) { attached = PPTScanner.source(video); state.source = attached; }
+          if (matches(attached)) {
+            state.proof = {source: attached, nativeTime: video.currentTime, time: video.currentTime, counts, background: true};
+            finish();
+          }
         }
       };
       const fail = () => finish(failure()), abort = () => finish(new DOMException('已停止', 'AbortError'));
+      const visibility = () => { if (PPTScanner.background()) check(); };
       const load = () => { if (attached) { fail(); return; } attached = PPTScanner.source(video); state.source = attached; check(); };
       const emptied = () => { if (attached) fail(); };
       const moved = () => { candidate = null; started = performance.now(); };
@@ -49,6 +61,7 @@ class PPTScanner {
       const timer = setTimeout(() => finish(PPTCore.mediaError({code: 'MEDIA_TIMEOUT'}, {...mediaContext, phase: 'load'})), 45000);
       dispose = abort; state.dispose = dispose;
       for (const [type, fn] of listeners) video.addEventListener(type, fn);
+      view?.addEventListener('visibilitychange', visibility);
       signal?.addEventListener('abort', abort, {once: true});
       try { callback = video.requestVideoFrameCallback(frame); } catch (error) { finish(failure(error)); }
     });
@@ -68,7 +81,7 @@ class PPTScanner {
   async seek(time, signal) {
     signal?.throwIfAborted();
     const v = this.video;
-    const framed = typeof v.requestVideoFrameCallback === 'function' && typeof v.cancelVideoFrameCallback === 'function';
+    let framed = typeof v.requestVideoFrameCallback === 'function' && typeof v.cancelVideoFrameCallback === 'function' && !PPTScanner.background();
     const source = PPTScanner.source(v), state = PPTScanner.frames.get(v) || {};
     PPTScanner.frames.set(v, state);
     const sameSource = () => PPTScanner.frames.get(v) === state && source.every((value, i) => value === PPTScanner.source(v)[i]);
@@ -77,7 +90,7 @@ class PPTScanner {
     let nativeTime = v.currentTime;
     // Exact paused reuse needs confirmed presentation provenance from this source
     // generation, whether established by its load owner or a prior scanner seek.
-    const reuse = framed && previous && v.paused && !v.seeking && v.readyState >= 2 &&
+    const reuse = framed && previous && !previous.background && v.paused && !v.seeking && v.readyState >= 2 &&
       (previous.time === time || previous.nativeTime === time) && previous.nativeTime === v.currentTime && previous.source.every((value, i) => value === source[i]) && counts && counts.every((value, i) => value === previous.counts?.[i]);
     delete state.proof;
     if (!reuse && (framed || Math.abs(v.currentTime - time) > 0.015 || v.readyState < 2 || v.getVideoPlaybackQuality && !v.getVideoPlaybackQuality().totalVideoFrames)) {
@@ -89,6 +102,7 @@ class PPTScanner {
         const cleanup = () => {
           clearTimeout(timer); if (callback !== undefined) v.cancelVideoFrameCallback(callback);
           v.removeEventListener('seeked', done); v.removeEventListener('error', fail); v.removeEventListener('emptied', fail); v.removeEventListener('seeking', moved); signal?.removeEventListener('abort', abort);
+          view?.removeEventListener('visibilitychange', visibility);
         };
         const finish = error => { if (settled) return; settled = true; cleanup(); error ? reject(error) : resolve(); };
         const ready = () => {
@@ -104,6 +118,14 @@ class PPTScanner {
         };
         const fail = () => finish(failure());
         const abort = () => finish(new DOMException('已停止', 'AbortError'));
+        const view = typeof document !== 'undefined' ? document : null;
+        const visibility = () => {
+          if (!PPTScanner.background() || !framed || settled) return;
+          framed = false;
+          if (callback !== undefined) { v.cancelVideoFrameCallback(callback); callback = undefined; }
+          presented = true;
+          ready();
+        };
         const frame = (now, metadata) => {
           if (settled) return; callback = undefined;
           if (!sameSource()) { finish(failure()); return; }
@@ -114,6 +136,7 @@ class PPTScanner {
         };
         const timer = setTimeout(() => finish(PPTCore.mediaError({code: 'MEDIA_TIMEOUT'}, {...this.mediaContext, phase: 'seek', time})), 30000);
         v.addEventListener('seeked', done); v.addEventListener('error', fail); v.addEventListener('emptied', fail); v.addEventListener('seeking', moved); signal?.addEventListener('abort', abort, {once: true});
+        view?.addEventListener('visibilitychange', visibility);
         try {
           // Register before the setter so a fast decoder cannot outrun the observer.
           // Unproven/audio-only requests still need a presentation; never force playback.
@@ -125,7 +148,7 @@ class PPTScanner {
     }
     if (!sameSource() || v.currentTime !== nativeTime || v.seeking) throw failure();
     signal?.throwIfAborted();
-    if (framed) state.proof = reuse ? previous : {time, nativeTime: v.currentTime, source, counts: PPTScanner.quality(v)};
+    if (framed && !PPTScanner.background()) state.proof = reuse ? previous : {time, nativeTime: v.currentTime, source, counts: PPTScanner.quality(v)};
     return this.capture(time);
   }
   async scan({step = 2, threshold, dedupe, signal, save, progress, previous = [], isDuplicate, compare = PPTCore.similar,
