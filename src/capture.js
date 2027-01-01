@@ -1797,7 +1797,7 @@ async function fastTwoPassScan({restart = false} = {}) {
       : {version: 1, sourceKey: PPTLibrary.key(activeLesson.source), trackKey: PPTBatch.trackKey(activeLesson.source), duration: video.duration, ranges: [], reachedEnd: false};
     activeLesson.task = {id: scanId, state: 'running', phase: 'analyze', checkpoint: analysisStart, baselineTime, duration: video.duration, settings, crop: {...crop}, ignoreRect: ignoreRect && {...ignoreRect}, coverage,
       comparisonVersion: resume && prior?.comparisonVersion !== 'v2.4.0' ? 'mixed' : 'v2.4.0',
-      analysis: {version: 1, planDone: false, candidates: [], videoRanges: [], kept: [], completedTo: null, unstable: 0, scanStart: analysisStart}};
+      analysis: {version: 1, planDone: false, candidates: [], motion: [], videoRanges: [], kept: [], completedTo: null, unstable: 0, scanStart: analysisStart}};
     phase = 'analyze';
   } else activeLesson.task = {...prior, state: 'running', phase, settings};
   const ranAnalysis = phase === 'analyze';
@@ -1819,11 +1819,12 @@ async function fastTwoPassScan({restart = false} = {}) {
       await persistLesson({...activeLesson, suspects}); activeLesson.suspects = suspects;
     };
     if (phase === 'analyze') {
+      const motionSamples = activeLesson.task.analysis.motion || (activeLesson.task.analysis.motion = []);
       const analyzed = await scanner.analyze({
         step: settings.step, threshold: settings.threshold, signal: controller.signal, start: activeLesson.task.checkpoint, end: video.duration,
-        baselineTime: activeLesson.task.baselineTime, candidates: activeLesson.task.analysis.candidates || [], compare, suspect, slideFilter: true,
+        baselineTime: activeLesson.task.baselineTime, candidates: activeLesson.task.analysis.candidates || [], compare, suspect, slideFilter: true, motion: motionSamples,
         checkpoint: async p => {
-          const taskNext = {...activeLesson.task, checkpoint: p.time, baselineTime: p.baselineTime, analysis: {...activeLesson.task.analysis, candidates: p.candidates}};
+          const taskNext = {...activeLesson.task, checkpoint: p.time, baselineTime: p.baselineTime, analysis: {...activeLesson.task.analysis, candidates: p.candidates, motion: motionSamples}};
           const ranges = PPTLibrary.mergeRanges(taskNext.coverage.ranges, {start: coveredTo, end: p.time, time: coveredTo});
           taskNext.coverage = {...taskNext.coverage, ranges}; coveredTo = p.time;
           await persistLesson({...activeLesson, task: taskNext}); activeLesson.task = taskNext;
@@ -1834,8 +1835,8 @@ async function fastTwoPassScan({restart = false} = {}) {
           status(`分析视频画面 ${timecode(p.time)} / ${timecode(p.duration)} · ${(p.ratio * 100).toFixed(1)}% · 候选 ${p.candidates.length} 个 · 耗时 ${((performance.now() - started) / 1000).toFixed(1)} 秒（此阶段暂不保存截图）`);
         }
       });
-      const plan = PPTScanner.plan(analyzed.candidates, {duration: video.duration});
-      const analysisState = {version: 1, planDone: true, candidates: analyzed.candidates, videoRanges: plan.videoRanges, kept: plan.kept, completedTo: analyzed.completedTo,
+      const plan = PPTScanner.plan(analyzed.candidates, {duration: video.duration, motion: motionSamples});
+      const analysisState = {version: 1, planDone: true, candidates: analyzed.candidates, motion: motionSamples, videoRanges: plan.videoRanges, kept: plan.kept, completedTo: analyzed.completedTo,
         unstable: analyzed.unstable, scanStart: activeLesson.task.analysis.scanStart ?? analysisStart};
       const ranges = PPTLibrary.mergeRanges(activeLesson.task.coverage.ranges, {start: coveredTo, end: analyzed.completedTo, time: coveredTo});
       const next = {...activeLesson.task, phase: 'capture', checkpoint: analyzed.completedTo, baselineTime: null, captureIndex: 0, analysis: analysisState, coverage: {...activeLesson.task.coverage, ranges}};

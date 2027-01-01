@@ -264,9 +264,42 @@ class PPTScanner {
     return light / (192 * 108) >= .02;
   }
 
+  // Mean absolute luma change between two low-resolution frames. This measures
+  // continuous motion independently of slide styling, text, or color.
+  static motionBetween(a, b, mask = null) {
+    if (!a || !b || a.length !== 192 * 108 * 4 || b.length !== 192 * 108 * 4) return 0;
+    let sum = 0, count = 0;
+    for (let p = 0, i = 0; p < 192 * 108; p++, i += 4) {
+      if (mask && mask[p]) continue;
+      const la = .299 * a[i] + .587 * a[i + 1] + .114 * a[i + 2];
+      const lb = .299 * b[i] + .587 * b[i + 1] + .114 * b[i + 2];
+      sum += Math.abs(la - lb);
+      count++;
+    }
+    return count ? sum / count : 0;
+  }
+
+  // A recorded slide normally has isolated change moments, while an embedded
+  // video keeps most coarse intervals moving for a sustained period. Samples
+  // are {start, end, mean}; normalize by interval length so this works for any
+  // user-selected sampling interval. Short animation bursts stay below
+  // minDuration and are not treated as a video.
+  static motionRanges(samples = [], {minDuration = 12, gap = 6, threshold = .175} = {}) {
+    const list = (samples || []).filter(item => item && Number.isFinite(item.start) && Number.isFinite(item.end) &&
+      item.end > item.start && Number.isFinite(item.mean)).sort((a, b) => a.start - b.start || a.end - b.end);
+    const moving = list.filter(item => item.mean / (item.end - item.start) >= threshold);
+    const runs = [];
+    for (const item of moving) {
+      const last = runs.at(-1);
+      if (last && item.start - last.end <= gap) last.end = Math.max(last.end, item.end);
+      else runs.push({start: item.start, end: item.end});
+    }
+    return runs.filter(item => item.end - item.start >= minDuration).map(item => ({...item}));
+  }
+
   async analyze({step = 2, threshold = 1.2, signal, compare = PPTCore.similar, mask = null,
     start = 0, end = this.video.duration, baselineTime = null, candidates = [],
-    slideFilter = false, checkpoint = async () => {}, suspect = async () => {}, progress = () => {}}) {
+    slideFilter = false, motion = [], checkpoint = async () => {}, suspect = async () => {}, progress = () => {}}) {
     const duration = this.video.duration;
     if (!(duration > 0) || !Number.isFinite(duration) || !(step > 0) || !Number.isFinite(step) || duration + step === duration) throw Error('视频时长或采样间隔无效');
     const limit = Math.min(end, duration - Math.min(0.05, duration / 2));
@@ -276,6 +309,7 @@ class PPTScanner {
     if (times.at(-1) !== limit) times.push(limit);
     const found = (candidates || []).filter(item => item && Number.isFinite(item.time)).map(item => ({...item}));
     const already = time => found.some(item => Math.abs(item.time - time) < 0.02 || (Number.isFinite(item.start) && Math.abs(item.start - time) < 0.02));
+    const motionSamples = Array.isArray(motion) ? motion : [];
     let baseline = null, lastCoarse = null, previousTime = start, unstable = 0;
     const same = (a, b) => compare(a, b, threshold);
     // Candidate analysis is deliberately more sensitive than the final page
@@ -322,6 +356,7 @@ class PPTScanner {
     for (let i = 0; i < times.length; i++) {
       signal?.throwIfAborted();
       const time = times[i], coarse = await this.seek(time, signal);
+      if (lastCoarse) motionSamples.push({start: previousTime, end: time, mean: PPTScanner.motionBetween(lastCoarse.sig, coarse.sig, mask)});
       if (lastCoarse && !close(lastCoarse.sig, coarse.sig) && time - previousTime > 0.55) {
         for (let fine = previousTime + 0.5; fine < time - 0.02; fine += 0.5) await consider(fine);
       }
@@ -338,11 +373,23 @@ class PPTScanner {
 
   // Classify dense, large visual changes as video/animation and drop those candidates.
   // Small incremental edits and isolated slide changes stay in the plan.
-  static plan(candidates, {duration = Infinity, window = 10, count = 4, minArea = 4, bridge = 15, join = 6, tailDwell = 3} = {}) {
+  static plan(candidates, {duration = Infinity, window = 10, count = 4, minArea = 4, bridge = 15, join = 6, tailDwell = 3, motion = [], motionMinDuration = 12, motionGap = 6} = {}) {
     const list = (candidates || []).filter(item => item && Number.isFinite(item.time) && (Number.isFinite(item.start) || Number.isFinite(item.time))).map((item, index) => ({
       item, index, start: Number.isFinite(item.start) ? item.start : item.time, time: Number.isFinite(item.time) ? item.time : item.start,
       area: Number.isFinite(item.area) ? item.area : 100,
     })).sort((a, b) => a.start - b.start || a.index - b.index);
+    const motionRanges = PPTScanner.motionRanges(motion, {minDuration: motionMinDuration, gap: motionGap});
+    const motionRangeOf = item => motionRanges.find(range => item.start >= range.start - .25 && item.start <= range.end + .25) || null;
+    const motionProtected = list.map((item, index) => {
+      const range = motionRangeOf(item);
+      if (!range || item.item.unstable === true) return false;
+      const dwell = (list[index + 1]?.start ?? duration) - item.start;
+      // Keep the first stable slide that appears while the tail of a video
+      // transition is still being observed. Pure video frames either remain
+      // unstable or are replaced again before the dwell threshold.
+      return item.time >= range.end - 2 && dwell >= tailDwell;
+    });
+    const inMotion = list.map((item, index) => Boolean(motionRangeOf(item)) && !motionProtected[index]);
     const n = list.length, large = list.map(item => item.area >= minArea), flagged = new Array(n).fill(false);
     const burst = list.map((item, index) => {
       const dwell = (list[index + 1]?.start ?? duration) - item.start;
@@ -386,8 +433,20 @@ class PPTScanner {
     const removedIndexes = new Set();
     for (const run of merged) for (let i = run.a; i <= run.b; i++) removedIndexes.add(i);
     const kept = [], removed = [], videoRanges = [];
-    for (let i = 0; i < n; i++) (removedIndexes.has(i) || list[i].item.unstable === true ? removed : kept).push(list[i].item);
+    for (let i = 0; i < n; i++) (removedIndexes.has(i) || inMotion[i] || list[i].item.unstable === true ? removed : kept).push(list[i].item);
     for (const run of merged) videoRanges.push({start: list[run.a].start, end: list[run.b].time, count: run.b - run.a + 1});
+    for (const range of motionRanges) {
+      const count = list.filter((item, index) => motionRangeOf(item) === range && inMotion[index]).length;
+      if (count) videoRanges.push({start: range.start, end: range.end, count});
+    }
+    videoRanges.sort((a, b) => a.start - b.start || a.end - b.end);
+    const mergedVideo = [];
+    for (const range of videoRanges) {
+      const last = mergedVideo.at(-1);
+      if (last && range.start <= last.end + join) { last.end = Math.max(last.end, range.end); last.count += range.count; }
+      else mergedVideo.push({...range});
+    }
+    videoRanges.splice(0, videoRanges.length, ...mergedVideo);
     return {kept, removed, videoRanges, options: {duration, window, count, minArea, bridge, join, tailDwell}};
   }
 

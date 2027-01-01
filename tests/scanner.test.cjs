@@ -49,6 +49,30 @@ test('two-pass analysis records stable changes without saving and the plan remov
   assert.equal(RealScanner.plan(builds, {duration: 20}).removed.length, 0, 'small incremental changes are not a video burst');
 });
 
+test('sustained coarse motion marks a video span without dropping isolated slider builds', () => {
+  const core = require('../src/media.js');
+  const RealScanner = vm.runInNewContext(fs.readFileSync(require.resolve('../src/scanner.js'), 'utf8') + '\nPPTScanner', {PPTCore: core});
+  const black = new Uint8ClampedArray(192 * 108 * 4), white = new Uint8ClampedArray(192 * 108 * 4).fill(255);
+  assert.ok(RealScanner.motionBetween(black, white) > 50);
+  const moving = [], isolated = [];
+  for (let t = 0; t < 24; t += 2) {
+    const sample = {start: t, end: t + 2, mean: t >= 4 && t < 18 ? .8 : 0};
+    moving.push(sample);
+    isolated.push({start: t, end: t + 2, mean: t === 6 ? 2.5 : 0});
+  }
+  assert.deepEqual(Array.from(RealScanner.motionRanges(moving), item => [item.start, item.end]), [[4, 18]]);
+  assert.equal(RealScanner.motionRanges(isolated).length, 0, 'a single transition is not a video');
+  const point = (start, area) => ({start, time: start + .25, area, mean: area});
+  const plan = RealScanner.plan([point(2, 80), point(10, 80), point(20, 80)], {duration: 30, motion: moving});
+  assert.deepEqual(Array.from(plan.kept, item => item.start), [2, 20]);
+  assert.deepEqual(Array.from(plan.removed, item => item.start), [10]);
+  assert.equal(plan.videoRanges.length, 1);
+  assert.equal(plan.videoRanges[0].start, 4);
+  assert.equal(plan.videoRanges[0].end, 18);
+  const boundary = RealScanner.plan([point(10, 80), point(17, 80), point(20, 80)], {duration: 30, motion: moving});
+  assert.deepEqual(Array.from(boundary.kept, item => item.start), [17, 20], 'a stable slide inside the video tail is preserved');
+});
+
 test('analysis records unstable transition frames so the plan can drop a dense video segment', async () => {
   const core = require('../src/media.js');
   const RealScanner = vm.runInNewContext(fs.readFileSync(require.resolve('../src/scanner.js'), 'utf8') + '\nPPTScanner', {PPTCore: core});
